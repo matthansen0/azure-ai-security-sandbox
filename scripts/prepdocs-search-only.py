@@ -25,7 +25,7 @@ async def refresh_document(
 ) -> None:
     escaped = filename.replace("'", "''")
     existing = await client.search(
-        search_text="", filter=f"sourcefile eq '{escaped}'", select=["id"], include_total_count=True, top=1000,
+        search_text="", filter=f"sourcefile eq '{escaped}'", select=["id"], include_total_count=True,
     )
     previous_ids = {result["id"] async for result in existing}
     if await existing.get_count() != len(previous_ids):
@@ -35,9 +35,11 @@ async def refresh_document(
     if not written_ids:
         raise RuntimeError(f"Search did not write any replacement sections for {filename}")
     stale_ids = previous_ids - written_ids
-    if stale_ids:
-        result = await client.delete_documents([{"id": key} for key in sorted(stale_ids)])
-        verify_results("delete", stale_ids, result)
+    stale = sorted(stale_ids)
+    for offset in range(0, len(stale), 1000):
+        batch = stale[offset:offset + 1000]
+        result = await client.delete_documents([{"id": key} for key in batch])
+        verify_results("delete", set(batch), result)
 
 
 def main() -> None:

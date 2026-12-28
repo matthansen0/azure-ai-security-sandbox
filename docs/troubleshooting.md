@@ -45,6 +45,29 @@ interrupted or the execution status cannot be confirmed, confirm no running
 execution references the logged image before deleting that manifest from
 the registry. Do not retag these transient images or delete the repository.
 
+The hook acquires an infinite lease on the `documents` container through the
+Storage management API before indexing and releases it after the upload job
+reaches a terminal state. This serializes cooperating hook runs on different
+machines; manual writes and older hooks do not honor the lease. A stopped
+process, an ambiguous job start, or a status timeout can leave the lease held.
+Before recovering it, coordinate with other deployers to ensure no hook is
+running and verify every citation upload job execution is terminal. Otherwise,
+breaking the lease can allow an old upload to overwrite a newer publication.
+Then break the lease for the exact target environment:
+
+```bash
+SUBSCRIPTION="$(azd env get-value AZURE_SUBSCRIPTION_ID)"
+GROUP="$(azd env get-value RESOURCE_GROUP_NAME)"
+STORAGE="$(azd env get-value AZURE_STORAGE_ACCOUNT)"
+az rest --subscription "$SUBSCRIPTION" --method post \
+  --uri "https://management.azure.com/subscriptions/$SUBSCRIPTION/resourceGroups/$GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE/blobServices/default/containers/documents/lease?api-version=2023-05-01" \
+  --body '{"action":"Break","breakPeriod":0}'
+```
+
+Breaking a lease also permits container deletion. The deployment principal
+needs permission to manage container leases. Until recovery, subsequent hooks
+fail rather than publish concurrently.
+
 ## Other azd Commands
 
 ```bash

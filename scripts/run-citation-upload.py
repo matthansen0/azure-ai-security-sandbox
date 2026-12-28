@@ -26,12 +26,46 @@ def az_output(subscription: str, arguments: list[str]) -> str:
     return result.stdout.strip()
 
 
+class PublicationLease:
+    def __init__(self, subscription: str, resource_group: str, storage: str):
+        self.subscription = subscription
+        self.uri = (
+            f"https://management.azure.com/subscriptions/{subscription}/resourceGroups/{resource_group}"
+            f"/providers/Microsoft.Storage/storageAccounts/{storage}/blobServices/default"
+            "/containers/documents/lease?api-version=2023-05-01"
+        )
+        self.lease_id = str(uuid.uuid4())
+        self.safe_to_release = True
+
+    def request(self, body: dict) -> str:
+        return az_output(self.subscription, [
+            "rest", "--method", "post", "--uri", self.uri, "--body", json.dumps(body), "-o", "json",
+        ])
+
+    def __enter__(self):
+        print("Acquiring the citation publication lease; see troubleshooting if acquisition is interrupted.", flush=True)
+        response = json.loads(self.request({
+            "action": "Acquire", "leaseDuration": -1, "proposedLeaseId": self.lease_id,
+        }))
+        if response.get("leaseId") != self.lease_id:
+            raise RuntimeError("Citation publication lease response did not confirm the requested lease")
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self.safe_to_release:
+            self.request({"action": "Release", "leaseId": self.lease_id})
+        else:
+            print("Citation publication lease retained: confirm all executions are terminal before recovery.",
+                  file=sys.stderr, flush=True)
+
+
 def main() -> None:
     subscription = os.environ["AZURE_SUBSCRIPTION_ID"]
     resource_group = os.environ["RESOURCE_GROUP_NAME"]
     registry = os.environ["AZURE_CONTAINER_REGISTRY_NAME"]
     registry_endpoint = os.environ["AZURE_CONTAINER_REGISTRY_ENDPOINT"]
     job = os.environ["CITATION_UPLOAD_JOB_NAME"]
+    storage = os.environ["AZURE_STORAGE_ACCOUNT"]
     source = ROOT / "upstream" / "data"
     files = document_files(source)
 
@@ -44,6 +78,12 @@ def main() -> None:
             raise ValueError("PIP_INDEX_URL must be an HTTPS URL without credentials, a query, or a fragment")
         build_args.extend(["--build-arg", f"PIP_INDEX_URL={index_url}"])
 
+    with PublicationLease(subscription, resource_group, storage) as lease:
+        publish(subscription, resource_group, registry, registry_endpoint, job, source, files, image, build_args, lease)
+
+
+def publish(subscription: str, resource_group: str, registry: str, registry_endpoint: str, job: str,
+            source: Path, files: list[Path], image: str, build_args: list[str], lease: PublicationLease) -> None:
     with tempfile.TemporaryDirectory(prefix="citation-upload-") as directory:
         context = Path(directory)
         for name in ("Dockerfile", "requirements.txt", "upload.py", "citation_documents.py"):
@@ -81,6 +121,7 @@ def main() -> None:
         containers[0]["image"] = f"{registry_endpoint}/{image}"
         template_path = context / "execution.json"
         template_path.write_text(json.dumps(template), encoding="utf-8")
+        lease.safe_to_release = False
         execution = az_output(
             subscription,
             [
@@ -101,6 +142,7 @@ def main() -> None:
             ]
         )
         if status in {"Succeeded", "Failed", "Stopped"}:
+            lease.safe_to_release = True
             print(f"Citation upload {status.lower()}: {execution}", flush=True)
             az_output(subscription, [
                 "acr", "repository", "delete", "--name", registry, "--image", image, "--yes", "-o", "none",

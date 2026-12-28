@@ -136,8 +136,10 @@ The `postprovision` hook stages the sample files, reindexes them with
 `scripts/prepdocs-search-only.py`, then uploads the same files to private Blob
 Storage using a managed-identity job. `azd deploy` alone does not change
 the document corpus, and the hook does not automatically retire removed
-documents. The uploader image is deleted after the execution reaches a
-terminal state. After an ingestion or upload failure, rerun:
+documents. A management-plane container lease serializes cooperating publication
+runs; see troubleshooting before recovering an interrupted lease. The uploader
+image is deleted after the execution reaches a terminal state. After an
+ingestion or upload failure, rerun:
 ```bash
 azd hooks run postprovision
 ```
@@ -183,6 +185,7 @@ The GitHub Actions workflow runs these checks for pull requests and pushes to `m
 ```bash
 ./.venv-tests/bin/pip install -r agents/it-admin/requirements.txt -r app/citation-uploader/requirements.txt pytest pytest-asyncio httpx
 ./.venv-tests/bin/python -m pytest agents/it-admin/tests scripts/tests/test_citation_upload.py -q
+./.venv/bin/python -m unittest discover -s scripts/tests -p prepdocs_integration.py -v
 python .github/scripts/test_lab_rot_watch.py
 bash scripts/tests/preflight-check.test.sh
 (for file in scripts/*.sh scripts/tests/*.sh; do bash -n "$file" || exit 1; done)

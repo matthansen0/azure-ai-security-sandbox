@@ -82,6 +82,7 @@ def citation_source(tmp_path, monkeypatch):
         "AZURE_CONTAINER_REGISTRY_NAME": "registry",
         "AZURE_CONTAINER_REGISTRY_ENDPOINT": "registry.example",
         "CITATION_UPLOAD_JOB_NAME": "citation-job",
+        "AZURE_STORAGE_ACCOUNT": "storage",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("PIP_INDEX_URL", raising=False)
@@ -89,6 +90,9 @@ def citation_source(tmp_path, monkeypatch):
 
 
 def test_failed_ingestion_stops_before_remote_build(citation_source, monkeypatch):
+    monkeypatch.setattr(runner.PublicationLease, "request", lambda self, body: json.dumps(
+        {"leaseId": self.lease_id} if body["action"] == "Acquire" else {}
+    ))
     def fail(command, **kwargs):
         assert command[0].endswith("/.venv/bin/python")
         raise subprocess.CalledProcessError(1, command)
@@ -119,6 +123,7 @@ def test_failed_job_execution_is_reported(citation_source, monkeypatch):
     staged = None
     built_image = None
     deleted_images = []
+    lease_actions = []
 
     def run(command, **kwargs):
         nonlocal staged, built_image
@@ -129,6 +134,12 @@ def test_failed_job_execution_is_reported(citation_source, monkeypatch):
             return subprocess.CompletedProcess(command, 0, "", "")
         assert command[0] == "az"
         assert command[command.index("--subscription") + 1] == "deployment-subscription"
+        if "rest" in command:
+            body = json.loads(command[command.index("--body") + 1])
+            lease_actions.append(body["action"])
+            if body["action"] == "Acquire":
+                return subprocess.CompletedProcess(command, 0, json.dumps({"leaseId": body["proposedLeaseId"]}), "")
+            return subprocess.CompletedProcess(command, 0, "{}", "")
         if "build" in command:
             built_image = command[command.index("--image") + 1]
             assert staged == kwargs["cwd"] / "documents"
@@ -156,6 +167,68 @@ def test_failed_job_execution_is_reported(citation_source, monkeypatch):
         runner.main()
     assert built_image is not None
     assert deleted_images == [built_image]
+    assert lease_actions == ["Acquire", "Release"]
+
+
+def test_ambiguous_job_start_retains_lease(citation_source, monkeypatch):
+    actions = []
+
+    def request(self, body):
+        actions.append(body["action"])
+        return json.dumps({"leaseId": self.lease_id})
+
+    def az_output(subscription, arguments):
+        if "start" in arguments:
+            raise RuntimeError("job start outcome unknown")
+        return json.dumps({"containers": [{"name": "citations", "image": "placeholder"}]})
+
+    monkeypatch.setattr(runner.PublicationLease, "request", request)
+    monkeypatch.setattr(runner, "az_output", az_output)
+    monkeypatch.setattr(runner.subprocess, "run", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match="job start outcome unknown"):
+        runner.main()
+    assert actions == ["Acquire"]
+
+
+def test_lease_is_retained_when_job_start_is_ambiguous(monkeypatch):
+    actions = []
+
+    def request(self, body):
+        actions.append(body["action"])
+        return json.dumps({"leaseId": self.lease_id})
+
+    monkeypatch.setattr(runner.PublicationLease, "request", request)
+    with pytest.raises(RuntimeError, match="unknown outcome"):
+        with runner.PublicationLease("subscription", "group", "storage") as lease:
+            lease.safe_to_release = False
+            raise RuntimeError("unknown outcome")
+    assert actions == ["Acquire"]
+
+
+def test_lease_is_released_when_no_job_can_be_running(monkeypatch):
+    actions = []
+
+    def request(self, body):
+        actions.append(body["action"])
+        return json.dumps({"leaseId": self.lease_id})
+
+    monkeypatch.setattr(runner.PublicationLease, "request", request)
+    with pytest.raises(RuntimeError, match="index failed"):
+        with runner.PublicationLease("subscription", "group", "storage"):
+            raise RuntimeError("index failed")
+    assert actions == ["Acquire", "Release"]
+
+
+def test_lease_conflict_stops_before_ingestion(citation_source, monkeypatch):
+    def conflict(self, body):
+        raise RuntimeError("lease already held")
+
+    run = MagicMock()
+    monkeypatch.setattr(runner.PublicationLease, "request", conflict)
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="lease already held"):
+        runner.main()
+    run.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -195,6 +268,20 @@ async def test_incomplete_search_enumeration_does_not_change_index():
         await search.refresh_document(client, "policy.pdf", write)
     write.assert_not_called()
     client.delete_documents.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_search_refresh_enumerates_and_deletes_more_than_one_batch():
+    existing = MagicMock()
+    existing.__aiter__.return_value = [{"id": f"page-{n}"} for n in range(1501)]
+    existing.get_count = AsyncMock(return_value=1501)
+    client = AsyncMock(search=AsyncMock(return_value=existing))
+    client.delete_documents.side_effect = lambda docs: [
+        SimpleNamespace(key=doc["id"], succeeded=True) for doc in docs
+    ]
+    await search.refresh_document(client, "large.pdf", AsyncMock(return_value={"new-page"}))
+    assert "top" not in client.search.call_args.kwargs
+    assert [len(call.args[0]) for call in client.delete_documents.await_args_list] == [1000, 501]
 
 
 @pytest.mark.parametrize(("group_exists", "legacy", "exit_code"), [
