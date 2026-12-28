@@ -4,6 +4,8 @@ param location string
 param tags object = {}
 param storageAccountName string
 param logAnalyticsWorkspaceId string
+param privateEndpointsSubnetId string
+param blobDnsZoneId string
 
 @allowed(['Standard_LRS', 'Standard_GRS', 'Standard_RAGRS', 'Standard_ZRS'])
 param storageSku string = 'Standard_LRS'
@@ -22,9 +24,9 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     allowSharedKeyAccess: false
     minimumTlsVersion: 'TLS1_2'
     supportsHttpsTrafficOnly: true
-    publicNetworkAccess: 'Enabled' // Public endpoint for demo prepdocs; use private endpoints in production
+    publicNetworkAccess: 'Disabled'
     networkAcls: {
-      defaultAction: 'Allow' // Public endpoints for demo; use 'Deny' for production
+      defaultAction: 'Deny'
       bypass: 'AzureServices'
     }
     encryption: {
@@ -38,6 +40,41 @@ resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
       }
       keySource: 'Microsoft.Storage'
     }
+  }
+}
+
+resource blobPrivateEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = {
+  name: '${storageAccountName}-blob'
+  location: location
+  tags: tags
+  properties: {
+    subnet: {
+      id: privateEndpointsSubnetId
+    }
+    privateLinkServiceConnections: [
+      {
+        name: 'blob'
+        properties: {
+          privateLinkServiceId: storageAccount.id
+          groupIds: ['blob']
+        }
+      }
+    ]
+  }
+}
+
+resource blobPrivateDnsZoneGroup 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2023-11-01' = {
+  parent: blobPrivateEndpoint
+  name: 'default'
+  properties: {
+    privateDnsZoneConfigs: [
+      {
+        name: 'blob'
+        properties: {
+          privateDnsZoneId: blobDnsZoneId
+        }
+      }
+    ]
   }
 }
 
@@ -61,6 +98,14 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
 resource documentsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
   parent: blobService
   name: 'documents'
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
+resource sampleCitations 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: 'sample-citations'
   properties: {
     publicAccess: 'None'
   }
@@ -121,4 +166,4 @@ resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previ
 output storageAccountId string = storageAccount.id
 output storageAccountName string = storageAccount.name
 output blobEndpoint string = storageAccount.properties.primaryEndpoints.blob
-output documentsContainerName string = documentsContainer.name
+output sampleContainerName string = sampleCitations.name

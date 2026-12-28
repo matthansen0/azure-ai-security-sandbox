@@ -14,6 +14,7 @@ Resolve the APIM-backed agent endpoint and demo key once for the exercises:
 RG=$(azd env get-value RESOURCE_GROUP_NAME)
 APIM_NAME=$(azd env get-value APIM_SERVICE_NAME)
 AGENT_API_URL=$(azd env get-value AGENT_API_URL)
+AGENT_BACKEND_URL=$(azd env get-value AGENT_CONTAINER_APP_URL)
 APIM_KEY=$(az apim nv show-secret -g "$RG" --service-name "$APIM_NAME" \
   --named-value-id internal-client-key --query value -o tsv)
 ```
@@ -56,6 +57,21 @@ curl -sS "$AGENT_API_URL/tools" \
 
 > **Key security point:** All these tools return **mock data**. The agent has no real access to infrastructure. This is intentional — it demonstrates the pattern without risk.
 
+Now compare the gateway with the direct Container Apps endpoint. Run these
+requests without credentials:
+
+```bash
+curl -sS -o /dev/null -w 'APIM /tools: %{http_code}\n' "$AGENT_API_URL/tools"
+curl -sS -o /dev/null -w 'Backend /tools: %{http_code}\n' "$AGENT_BACKEND_URL/tools"
+curl -sS -o /dev/null -w 'Backend /health: %{http_code}\n' "$AGENT_BACKEND_URL/health"
+```
+
+Expect **401**, **401**, and **200**, respectively. APIM checks the caller's
+subscription key and sends a separate backend credential that the Container
+App requires for non-health routes. Callers never need that backend
+credential. Direct health remains anonymous for probes. Subscription keys
+are not per-user Microsoft Entra authentication.
+
 ---
 
 ## Exercise 3: Chat with the Agent
@@ -95,7 +111,7 @@ The agent runs in a **separate Container App** with its own managed identity.
    |---|---|---|
   | OpenAI | `Cognitive Services OpenAI User` | **No direct role** (routes through APIM) |
    | Search | `Search Index Data Contributor` | `Search Index Data Reader` (read-only!) |
-   | Storage | `Storage Blob Data Contributor` | `Storage Blob Data Contributor` |
+   | Storage | `Storage Blob Data Reader` on `sample-citations` | `Storage Blob Data Contributor` |
    | Cosmos DB | SQL Data Contributor | **No access** |
    | ACR | `AcrPull` | `AcrPull` |
 
@@ -192,17 +208,21 @@ curl -sS -X POST "$AGENT_API_URL/tools/delete_resource" \
   - `AZURE_OPENAI_ENDPOINT` — Points to the APIM gateway root
    - `AZURE_OPENAI_DEPLOYMENT` — The model name (gpt-4o)
    - `AI_PROJECT_ENDPOINT` — AI Foundry project URL
-  - **No API key** — The agent authenticates to APIM with `DefaultAzureCredential`; APIM authenticates to Azure OpenAI
+   - `AGENT_GATEWAY_SECRET` — Secret reference for verifying incoming APIM requests. Do not open or copy the secret value.
+   - For outgoing model calls, the agent authenticates to APIM with `DefaultAzureCredential`; APIM uses its own managed identity for Azure OpenAI.
 
 The agent code uses this pattern:
 
 ```python
 # From agents/it-admin/app.py
 credential = DefaultAzureCredential()
-token = credential.get_token("https://cognitiveservices.azure.com/.default")
+token_provider = get_bearer_token_provider(
+    credential, "https://cognitiveservices.azure.com/.default"
+)
 client = AzureOpenAI(
     azure_endpoint=AZURE_OPENAI_ENDPOINT,
-    azure_ad_token=token.token
+    api_version="2024-06-01",
+    azure_ad_token_provider=token_provider,
 )
 ```
 
@@ -211,7 +231,8 @@ client = AzureOpenAI(
 ## What You Learned
 
 - The agent runs in an **isolated Container App** with its own managed identity
-- Agent identity has **scoped RBAC roles** — OpenAI User, Search Reader (not Contributor), Storage, and ACR pull
+- The agent identity has Search Reader and Storage roles; a separate identity handles ACR pull. Only APIM needs direct model access for the agent's requests.
+- APIM checks the caller's subscription key and authenticates separately to the agent backend.
 - All diagnostic tools return **mock data** — no real infrastructure access
 - The agent has **no write/destructive tools** — it can only investigate and recommend
 - AI Foundry provides a project-based management plane with an AI Services account + Project
@@ -225,7 +246,7 @@ You've now explored all six security layers of the Azure AI Security Sandbox:
 
 1. **WAF & Front Door** — Edge protection against known attacks
 2. **API Management** — AI Gateway with managed identity and policy enforcement
-3. **Managed Identity & RBAC** — Zero-secrets architecture with least privilege
+3. **Managed Identity & RBAC** — Scoped access to Azure services
 4. **Monitoring & Logging** — End-to-end observability across all layers
 5. **Defender for Cloud** — Threat detection and security recommendations
 6. **AI Agent Security** — Isolated compute, scoped identity, read-only tools

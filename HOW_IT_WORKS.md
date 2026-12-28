@@ -28,8 +28,8 @@ When a user asks "What's in my health plan?", here's the journey:
 
 ```
 User → Front Door (WAF scans) → Container App → APIM (gateway policies) → Azure OpenAI
-                                      ↓
-                               AI Search ← finds relevant docs from Storage
+                                      ├──→ AI Search (retrieves indexed chunks)
+                                      └──→ Private Blob Storage (opens public sample PDFs)
 ```
 
 Every hop adds security controls. Let's walk through each one.
@@ -283,7 +283,7 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 
 ### Tradeoffs & Alternatives
 
-**Why not private endpoints?** We're using public endpoints for simplicity. In production, you'd enable private endpoints and route through VNet. This adds complexity (VNet integration for Container Apps, private DNS) but eliminates public attack surface.
+**Why not private endpoints for OpenAI and Search?** These services use public endpoints in this demo. Storage uses a private endpoint; production deployments should evaluate private access for the remaining services too.
 
 **Why Azure OpenAI vs OpenAI directly?** Enterprise features:
 - Data residency (your prompts stay in Azure region)
@@ -307,6 +307,8 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 
 - **Azure AI Search (Basic tier)** - Vector + full-text search
 - **Azure Storage Account** - Document storage
+- **Private endpoint and DNS** - Blob access from the Container Apps virtual network
+- **Citation upload job** - Publishes and retires sample files using a managed identity scoped to the `sample-citations` Blob container and Search index
 
 ### Why This Configuration
 
@@ -330,6 +332,38 @@ deleteRetentionPolicy: {
 
 Soft delete for blobs - recover from accidental deletions.
 
+The postprovision hook stages the sample documents and checks for untracked
+filename collisions inside the VNet before indexing. It then checks Search
+section ownership as it indexes from the deploying machine. The upload
+doesn't start until every staged file has acknowledged Search sections.
+After upload, the job independently discovers retired files in Blob and
+Search using the publication metadata, including Search sections whose
+Blob upload never completed.
+
+```mermaid
+sequenceDiagram
+    participant Hook as azd postprovision (lease held)
+    participant Job as Citation job in the VNet
+    participant Blob as Private sample-citations container
+    participant Search as sample-citations Search index
+    Hook->>Job: Check destinations
+    Job->>Blob: Read ownership metadata
+    Job-->>Hook: Return destination check result
+    Hook->>Search: Check ownership and confirm sections for every staged file
+    Hook->>Job: Publish with the same image
+    Job->>Blob: Recheck and conditionally upload
+    Job->>Search: Remove sections of retired files
+    Job->>Blob: Delete unchanged, previously published blobs
+```
+
+App-only deploys do not publish or retire files. The job image contains the sample
+files until its execution reaches a terminal state and the manifest is deleted.
+The anonymous app can serve files from its sample container whether or not
+they were indexed. The private endpoint blocks direct Blob access, not
+anonymous access through the app. Use only public demo files in both sample
+stores and the staged corpus. Existing `documents` data is not migrated or
+served by the upgraded app.
+
 **Defender for Storage (optional add-on):**
 
 This repo does **not** enable Defender by default during `azd up`. To enable Defender for Cloud plans and apply Defender for Storage advanced settings (malware scanning + sensitive data discovery), run:
@@ -347,7 +381,7 @@ This scans uploaded files for malware and can help detect sensitive data. Import
 
 | Parameter | Default | What It Does |
 |-----------|---------|--------------|
-| `searchIndexName` | `documents` | The index name your app queries |
+| `searchIndexName` | `sample-citations` | The sample-only index the RAG app queries |
 | `storageSku` | `Standard_LRS` | Storage redundancy |
 | `allowBlobPublicAccess` | `false` | No anonymous blob access |
 
@@ -481,7 +515,7 @@ APIM authenticates to Azure OpenAI using its own identity. The APIM subscription
 | Container App | Azure OpenAI | Cognitive Services OpenAI User | Call the models |
 | Container App | AI Search | Search Index Data Contributor | Read/write index data |
 | Container App | AI Search | Search Service Contributor | Create indexes |
-| Container App | Storage | Storage Blob Data Contributor | Read/write documents |
+| Container App | `sample-citations` Blob container | Storage Blob Data Reader | Read sample PDFs |
 | Container App | Cosmos DB | Cosmos DB Data Contributor | Read/write chat history |
 | APIM | Azure OpenAI | Cognitive Services OpenAI Contributor | Proxy requests to OpenAI |
 
@@ -572,7 +606,8 @@ When you run `azd up`, you get:
 
 - **AI Foundry account + Project** - Project-based management plane for AI agents
 - **IT Admin Agent Container App** - FastAPI application with GPT-4o tool-calling agent
-- **RBAC** - Managed identity roles for agent → OpenAI, agent → AI Foundry
+- **APIM `/it-agent` API** - Subscription-key access for callers, with a separate credential for the agent backend
+- **RBAC** - Separate identities for the agent, APIM, and Foundry account and project
 
 ### Why This Configuration
 
@@ -606,13 +641,11 @@ Currently uses **mock data** for safety - no real infrastructure access. In prod
 
 ### How It's Secured
 
-- **Managed identity** - Agent Container App authenticates to OpenAI via RBAC, not API keys
-- **No real infrastructure access** - Mock data prevents accidental changes
+- **Gateway credential** - APIM overwrites the backend credential header and the agent checks it on non-health routes. Direct `/health` stays anonymous. This is not per-user Microsoft Entra authentication.
+- **Managed identity** - The agent authenticates to APIM for model calls; APIM uses its own managed identity to call Azure OpenAI.
+- **Mock tools** - Tool responses are simulated and cannot change real infrastructure.
 - **Isolated compute** - Runs in separate Container App with its own identity
-- **RBAC scoped** - Agent identity only gets the roles it needs:
-  - `Cognitive Services OpenAI User` on the OpenAI resource
-  - `Azure AI Developer` on the AI Foundry project
-  - `AcrPull` on the container registry
+- **Scoped RBAC** - The agent has Search Reader and Storage roles, but no direct OpenAI role. A separate identity pulls its image from ACR.
 
 ### Key Settings You Should Know
 
@@ -665,6 +698,7 @@ For a single agent, direct OpenAI access works fine. AI Foundry pays off when yo
 11. **APIM** logs token usage, returns response
 12. **Container App** saves to **Cosmos DB**, returns to user
 13. **Front Door** returns response to user
+14. **User** selects a citation; the RAG app serves the PDF from Blob Storage over its private endpoint.
 
 **Everything is logged.** You can trace this entire flow in Log Analytics.
 
@@ -672,9 +706,9 @@ For a single agent, direct OpenAI access works fine. AI Foundry pays off when yo
 
 There is a separate flow for the IT Admin Agent:
 
-1. **User** sends POST to agent endpoint: "Why is the web app slow?"
-2. **Agent Container App** receives request
-3. **Agent** calls GPT-4o with tool definitions
+1. **User** sends `POST /it-agent/chat` to APIM with a caller subscription key.
+2. **APIM** validates the key and forwards the request with its separate backend credential.
+3. **Agent** verifies that credential and calls GPT-4o through APIM with tool definitions.
 4. **GPT-4o** decides which tools to call (e.g., `get_system_metrics`, `get_recent_logs`)
 5. **Agent** executes tool calls (mock data), returns results to GPT-4o
 6. **GPT-4o** synthesizes diagnosis from tool results

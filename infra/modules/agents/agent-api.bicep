@@ -37,6 +37,10 @@ param logAnalyticsWorkspaceId string
 @description('Container Registry name for ACR pull role assignment')
 param containerRegistryName string
 
+@secure()
+param gatewaySecret string
+param allowedOrigin string
+
 // Container image - use placeholder during initial provision, real image after azd deploy
 var containerImage = !empty(imageName) ? imageName : 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
 
@@ -88,11 +92,17 @@ resource agentApp 'Microsoft.App/containerApps@2024-03-01' = {
         transport: 'auto'
         allowInsecure: false
         corsPolicy: {
-          allowedOrigins: ['*']
-          allowedMethods: ['GET', 'POST', 'OPTIONS']
-          allowedHeaders: ['*']
+          allowedOrigins: [allowedOrigin]
+          allowedMethods: ['GET', 'POST', 'DELETE', 'OPTIONS']
+          allowedHeaders: ['content-type']
         }
       }
+      secrets: [
+        {
+          name: 'agent-gateway-secret'
+          value: gatewaySecret
+        }
+      ]
       registries: [
         {
           server: containerRegistryLoginServer
@@ -110,6 +120,14 @@ resource agentApp 'Microsoft.App/containerApps@2024-03-01' = {
             memory: '1Gi'
           }
           env: [
+            {
+              name: 'AGENT_GATEWAY_SECRET'
+              secretRef: 'agent-gateway-secret'
+            }
+            {
+              name: 'AGENT_CORS_ORIGINS'
+              value: allowedOrigin
+            }
             {
               name: 'AZURE_OPENAI_ENDPOINT'
               value: openAiEndpoint

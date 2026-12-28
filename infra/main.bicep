@@ -35,7 +35,15 @@ param principalId string = ''
 param principalType string = 'User'
 
 // Generate unique suffix for globally unique resource names
-var resourceToken = toLower(uniqueString(subscription().id, environmentName, location))
+@export()
+func sandboxResourceToken(subscriptionResourceId string, environmentName string, location string) string => toLower(uniqueString(subscriptionResourceId, environmentName, location))
+
+@export()
+func sandboxVnetName(token string) string => 'vnet-${token}'
+
+var resourceToken = sandboxResourceToken(subscription().id, environmentName, location)
+var sampleSearchIndexName = 'sample-citations'
+@export()
 var abbrs = loadJsonContent('abbreviations.json')
 
 // Resource group
@@ -70,6 +78,16 @@ module containerRegistry 'modules/container-registry.bicep' = {
 }
 
 // Storage Account
+module network 'modules/network.bicep' = {
+  name: 'network'
+  scope: rg
+  params: {
+    location: location
+    tags: tags
+    virtualNetworkName: sandboxVnetName(resourceToken)
+  }
+}
+
 module storage 'modules/storage.bicep' = {
   name: 'storage'
   scope: rg
@@ -78,6 +96,8 @@ module storage 'modules/storage.bicep' = {
     tags: tags
     storageAccountName: '${abbrs.storageStorageAccounts}${resourceToken}'
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+    privateEndpointsSubnetId: network.outputs.privateEndpointsSubnetId
+    blobDnsZoneId: network.outputs.blobDnsZoneId
   }
 }
 
@@ -152,6 +172,7 @@ module containerApps 'modules/container-apps.bicep' = {
     containerRegistryLoginServer: containerRegistry.outputs.loginServer
     resourceGroupName: rg.name
     azureSubscriptionId: subscription().subscriptionId
+    infrastructureSubnetId: network.outputs.containerAppsSubnetId
     applicationInsightsConnectionString: monitoring.outputs.applicationInsightsConnectionString
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
     openAiEndpoint: aiServices.outputs.openAiEndpoint
@@ -160,9 +181,10 @@ module containerApps 'modules/container-apps.bicep' = {
     openAiAccountName: aiServices.outputs.openAiAccountName
     searchEndpoint: aiServices.outputs.searchEndpoint
     searchServiceName: aiServices.outputs.searchServiceName
-    searchIndexName: 'documents'
+    searchIndexName: sampleSearchIndexName
     storageAccountName: storage.outputs.storageAccountName
     storageBlobEndpoint: storage.outputs.blobEndpoint
+    storageContainer: storage.outputs.sampleContainerName
     cosmosDbEndpoint: cosmosDb.outputs.cosmosDbEndpoint
     cosmosDbDatabaseName: cosmosDb.outputs.databaseName
     cosmosDbContainerName: cosmosDb.outputs.containerName
@@ -182,7 +204,26 @@ module containerAppRoleAssignments 'modules/role-assignments.bicep' = {
     openAiAccountName: aiServices.outputs.openAiAccountName
     searchServiceName: aiServices.outputs.searchServiceName
     storageAccountName: storage.outputs.storageAccountName
+    sampleContainerName: storage.outputs.sampleContainerName
     cosmosDbAccountName: cosmosDb.outputs.cosmosDbAccountName
+  }
+}
+
+module citationUploadJob 'modules/citation-upload-job.bicep' = {
+  name: 'citationUploadJob'
+  scope: rg
+  params: {
+    location: location
+    tags: tags
+    jobName: 'job-citations-${resourceToken}'
+    containerAppsEnvironmentId: containerApps.outputs.containerAppsEnvironmentId
+    containerRegistryName: containerRegistry.outputs.name
+    containerRegistryLoginServer: containerRegistry.outputs.loginServer
+    storageAccountName: storage.outputs.storageAccountName
+    sampleContainerName: storage.outputs.sampleContainerName
+    searchServiceName: aiServices.outputs.searchServiceName
+    searchEndpoint: aiServices.outputs.searchEndpoint
+    searchIndexName: sampleSearchIndexName
   }
 }
 
@@ -253,6 +294,8 @@ module agentApi 'modules/agents/agent-api.bicep' = {
     openAiDeploymentName: aiServices.outputs.chatDeploymentName
     projectEndpoint: aiFoundry.outputs.projectEndpoint
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsWorkspaceId
+    gatewaySecret: apiManagement.outputs.agentBackendSecret
+    allowedOrigin: 'https://${apiManagement.outputs.apimServiceName}.developer.azure-api.net'
   }
 }
 
@@ -281,6 +324,7 @@ module agentApiManagement 'modules/agents/agent-api-management.bicep' = {
     agentApiBackendUrl: agentApi.outputs.agentApiUrl
     agentApiPrincipalId: agentApi.outputs.identityPrincipalId
     tenantId: tenant().tenantId
+    gatewaySecret: apiManagement.outputs.agentBackendSecret
   }
 }
 
@@ -318,10 +362,13 @@ output AZURE_OPENAI_CHAT_DEPLOYMENT string = aiServices.outputs.chatDeploymentNa
 output AZURE_OPENAI_EMBEDDING_DEPLOYMENT string = aiServices.outputs.embeddingDeploymentName
 output AZURE_SEARCH_ENDPOINT string = aiServices.outputs.searchEndpoint
 output AZURE_SEARCH_SERVICE string = aiServices.outputs.searchServiceName
+output AZURE_SEARCH_INDEX string = sampleSearchIndexName
 
 // Storage outputs
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.storageAccountName
 output AZURE_STORAGE_BLOB_ENDPOINT string = storage.outputs.blobEndpoint
+output AZURE_STORAGE_CONTAINER string = storage.outputs.sampleContainerName
+output CITATION_UPLOAD_JOB_NAME string = citationUploadJob.outputs.jobName
 
 // Cosmos DB outputs
 output AZURE_COSMOSDB_ENDPOINT string = cosmosDb.outputs.cosmosDbEndpoint

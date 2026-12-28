@@ -17,19 +17,19 @@
         "id": "retrieval-state",
         "label": "Retrieval and state",
         "focus": ["rag_app", "apim", "openai", "ai_search", "blob_storage", "cosmos_db"],
-        "note": "Trace vector generation, cited document retrieval, source ingestion, and conversation persistence."
+        "note": "The anonymous app reads public samples from the dedicated index and container. It reads Blob Storage over the private endpoint."
+      },
+      {
+        "id": "citation-publication",
+        "label": "Publish and retire citations",
+        "focus": ["citation_job", "ai_search", "blob_storage"],
+        "note": "azd checks Blob destinations and confirms sections for every staged file before upload. The job retires owned sections even without a blob."
       },
       {
         "id": "agent-path",
         "label": "IT Admin Agent",
         "focus": ["users", "apim", "it_admin_agent", "foundry", "openai", "identity"],
-        "note": "Trace subscription-protected agent ingress and managed-identity model calls through APIM."
-      },
-      {
-        "id": "identity-controls",
-        "label": "Identity and gateway controls",
-        "focus": ["identity", "rag_app", "it_admin_agent", "apim", "openai"],
-        "note": "Managed identities and scoped RBAC replace backend service keys; APIM centralizes model policy."
+        "note": "APIM checks the caller key and supplies a separate backend credential. Agent model calls use managed identity through APIM."
       },
       {
         "id": "security-evidence",
@@ -62,7 +62,7 @@
       "id": "identity",
       "type": "security",
       "label": "Microsoft Entra ID + RBAC",
-      "sublabel": "system-managed identities",
+      "sublabel": "managed identities",
       "tag": "IDENTITY",
       "pos": [450, 90],
       "size": [170, 70]
@@ -71,7 +71,7 @@
       "id": "rag_app",
       "type": "backend",
       "label": "RAG Chat App",
-      "sublabel": "Azure Container Apps",
+      "sublabel": "Container Apps · VNet",
       "tag": "RUNTIME",
       "pos": [450, 340],
       "size": [170, 70]
@@ -98,7 +98,7 @@
       "id": "it_admin_agent",
       "type": "backend",
       "label": "IT Admin Agent",
-      "sublabel": "FastAPI · read-only tools",
+      "sublabel": "Container Apps · mock tools",
       "tag": "AGENT",
       "pos": [920, 90],
       "size": [175, 70]
@@ -125,7 +125,7 @@
       "id": "ai_search",
       "type": "database",
       "label": "Azure AI Search",
-      "sublabel": "hybrid + vector index",
+      "sublabel": "sample-citations index",
       "tag": "KNOWLEDGE",
       "pos": [680, 590],
       "size": [175, 70]
@@ -134,10 +134,19 @@
       "id": "blob_storage",
       "type": "database",
       "label": "Azure Blob Storage",
-      "sublabel": "source documents",
+      "sublabel": "sample-citations container",
       "tag": "DATA",
       "pos": [920, 590],
       "size": [175, 70]
+    },
+    {
+      "id": "citation_job",
+      "type": "backend",
+      "label": "Citation Upload Job",
+      "sublabel": "VNet · managed identity",
+      "tag": "PUBLISHER",
+      "pos": [1140, 590],
+      "size": [180, 70]
     },
     {
       "id": "monitoring",
@@ -164,6 +173,7 @@
         "cosmos_db",
         "ai_search",
         "blob_storage",
+        "citation_job",
         "monitoring"
       ],
       "pad": 28
@@ -182,8 +192,8 @@
     },
     {
       "kind": "security-group",
-      "label": "Persistent data services",
-      "wraps": ["cosmos_db", "ai_search", "blob_storage"],
+      "label": "Data services and citation publishing",
+      "wraps": ["cosmos_db", "ai_search", "blob_storage", "citation_job"],
       "pad": 18
     }
   ],
@@ -225,36 +235,58 @@
       "from": "rag_app",
       "to": "ai_search",
       "label": "hybrid + vector retrieval",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [[535, 495], [767.5, 495]],
+      "labelAt": [650, 485],
       "variant": "emphasis"
     },
     {
-      "id": "document_ingestion",
-      "from": "blob_storage",
-      "to": "ai_search",
-      "label": "prepdocs index pipeline",
-      "labelAt": [888, 674],
-      "variant": "dashed"
+      "id": "citation_read",
+      "from": "rag_app",
+      "to": "blob_storage",
+      "label": "cited PDF · private endpoint",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [[535, 545], [1007.5, 545]],
+      "labelAt": [898, 535],
+      "variant": "security"
+    },
+    {
+      "id": "citation_publication",
+      "from": "citation_job",
+      "to": "blob_storage",
+      "label": "check · upload · retire",
+      "labelAt": [1117, 560],
+      "variant": "security"
     },
     {
       "id": "conversation_state",
       "from": "rag_app",
       "to": "cosmos_db",
       "label": "chat history · managed identity",
-      "labelAt": [535, 424]
+      "labelAt": [439, 517]
     },
     {
       "id": "agent_api_request",
       "from": "users",
       "to": "apim",
       "label": "subscription key · /it-agent",
+      "fromSide": "top",
+      "toSide": "top",
+      "via": [[105, 65], [645, 65], [645, 295], [767.5, 295]],
+      "labelAt": [355, 54],
       "variant": "security"
     },
     {
-      "id": "agent_inference",
-      "from": "it_admin_agent",
-      "to": "apim",
-      "label": "model calls · managed identity · /openai",
-      "labelAt": [1008, 174],
+      "id": "agent_backend",
+      "from": "apim",
+      "to": "it_admin_agent",
+      "label": "separate backend credential",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "via": [[767.5, 250], [1007.5, 250]],
+      "labelAt": [900, 240],
       "variant": "security"
     },
     {
@@ -289,25 +321,25 @@
       "items": [
         "Front Door WAF inspects public HTTPS; Detection is the sandbox default",
         "The RAG app sends embedding and completion calls through APIM",
-        "AI Search returns cited chunks; Cosmos DB persists conversations"
+        "The anonymous app reads only public samples from the dedicated index and container"
       ]
     },
     {
       "dot": "rose",
       "title": "Identity + AI Controls",
       "items": [
-        "APIM protects agent ingress and authenticates all model calls with managed identity",
-        "Scoped RBAC protects model, search, storage, state, and agent access",
-        "GPT-4o uses sandbox-content-safety filters for harmful content and prompt attacks"
+        "APIM verifies caller keys and supplies a separate agent backend credential",
+        "Agent model requests use APIM and managed identities; direct health stays anonymous",
+        "GPT-4o uses the sandbox-content-safety policy"
       ]
     },
     {
       "dot": "emerald",
-      "title": "Evidence + Production Boundary",
+      "title": "Publication + Production Boundary",
       "items": [
-        "Diagnostics feed Log Analytics; App Insights traces runtime behavior",
-        "Defender plans are optional; core azd up leaves them disabled",
-        "Production needs app auth, private networking, and multi-region design"
+        "azd checks private Blob destinations, indexes Search, then uploads the staged files",
+        "The VNet job manages only owned documents; retirement is not atomic",
+        "Diagnostics feed Azure Monitor; production still needs app auth and further isolation"
       ]
     }
   ]

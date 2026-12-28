@@ -101,15 +101,38 @@ az rest --method get \
 
 ---
 
+### Check that a RAG citation opens
+
+1. Open the app at `azd env get-value FRONTDOOR_URL`.
+2. Ask “What is Northwind Health Plus?” and select a PDF citation.
+3. Confirm the PDF opens through the app without direct access to the Blob
+   endpoint. The RAG app reads the sample file over the private endpoint; the
+   browser does not need access to the VNet. Store only public demo content
+   in `sample-citations`, since the app itself is anonymous.
+
+The end-to-end validator also checks that a cited PDF opens through Front
+Door. If it fails, see [citation troubleshooting](../troubleshooting.md#refresh-or-retire-a-citation-document).
+
 ## Exercise 6: Test Malware Scanning (Optional)
 
 If malware scanning is enabled, test it with the standard EICAR test file.
+
+Run this exercise from a workstation that can reach the Blob private endpoint
+and resolve its private DNS. Sign in with a Microsoft Entra identity that has
+Storage Blob Data Contributor access to the `documents` container. If you
+don't have that network access, skip this exercise; don't enable public access
+or Shared Key.
+
+The citation job only automatically retires files it previously published.
+Clean up this manually uploaded test file yourself; a corpus refresh will
+not delete it. Keep this test in `documents`, which is not served by the
+RAG app, rather than in `sample-citations`.
 
 1. Create a text file on your local machine named `test-eicar.txt` with this content (it's a harmless antivirus test pattern, **not** actual malware):
    ```
    X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*
    ```
-2. In the Portal, go to your **Storage account** → **Containers** → **content**.
+2. In the Portal, go to your **Storage account** → **Containers** → **documents** and use Microsoft Entra authentication.
 3. Click **Upload** and upload `test-eicar.txt`.
 4. Go to **Microsoft Defender for Cloud** → **Security alerts**.
 5. After a few minutes, you should see an alert about the malware detection.
@@ -120,17 +143,15 @@ If malware scanning is enabled, test it with the standard EICAR test file.
 
 ```bash
 STORAGE_NAME=$(az storage account list -g "$RG" --query "[0].name" -o tsv)
-STORAGE_KEY=$(az storage account keys list -g "$RG" -n "$STORAGE_NAME" --query "[0].value" -o tsv)
-EICAR='X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
 
-echo "$EICAR" | az storage blob upload \
-  --account-name "$STORAGE_NAME" --account-key "$STORAGE_KEY" \
-  --container-name "content" --name "test-eicar.txt" --data "@-" --overwrite
+az storage blob upload \
+  --account-name "$STORAGE_NAME" --auth-mode login \
+  --container-name documents --name test-eicar.txt --file test-eicar.txt
 
-# Clean up
+# Clean up after checking the alert
 az storage blob delete \
-  --account-name "$STORAGE_NAME" --account-key "$STORAGE_KEY" \
-  --container-name "content" --name "test-eicar.txt"
+  --account-name "$STORAGE_NAME" --auth-mode login \
+  --container-name documents --name test-eicar.txt
 ```
 
 </details>

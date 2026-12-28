@@ -1,13 +1,15 @@
 # IT Admin Agent API
 # FastAPI application for troubleshooting IT infrastructure issues
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import os
 import json
 import logging
+import secrets
 from datetime import datetime
 
 from azure.identity import DefaultAzureCredential, get_bearer_token_provider
@@ -35,13 +37,29 @@ app = FastAPI(
     version="0.1.0"
 )
 
-# CORS middleware
+@app.middleware("http")
+async def require_gateway_key(request: Request, call_next):
+    if request.url.path == "/health":
+        return await call_next(request)
+
+    gateway_key = os.getenv("AGENT_GATEWAY_SECRET", "")
+    if not gateway_key:
+        logger.error("Agent gateway secret is not configured")
+        return JSONResponse(status_code=503, content={"detail": "Agent gateway authentication is not configured"})
+
+    supplied_key = request.headers.get("X-Agent-Gateway-Key", "")
+    if not secrets.compare_digest(supplied_key.encode("utf-8"), gateway_key.encode("utf-8")):
+        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    return await call_next(request)
+
+
+# CORS must handle browser preflights before gateway authentication.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[origin.strip() for origin in os.getenv("AGENT_CORS_ORIGINS", "").split(",") if origin.strip()],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["content-type", "X-Agent-Gateway-Key"],
 )
 
 # Configuration from environment

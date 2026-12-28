@@ -5,6 +5,8 @@ param apimGatewayUrl string
 param agentApiBackendUrl string
 param agentApiPrincipalId string
 param tenantId string
+@secure()
+param gatewaySecret string
 
 var openIdConfigurationUrl = '${environment().authentication.loginEndpoint}${tenantId}/.well-known/openid-configuration'
 var agentChatCompletionsPolicyXml = replace(replace('''
@@ -77,6 +79,9 @@ var agentApiPolicyXml = replace('''
         <header>ocp-apim-subscription-key</header>
       </allowed-headers>
     </cors>
+    <set-header name="X-Agent-Gateway-Key" exists-action="override">
+      <value>{{agent-gateway-secret}}</value>
+    </set-header>
   </inbound>
   <backend>
     <base />
@@ -133,9 +138,20 @@ resource agentApi 'Microsoft.ApiManagement/service/apis@2023-09-01-preview' = {
   }
 }
 
+resource agentGatewaySecret 'Microsoft.ApiManagement/service/namedValues@2023-09-01-preview' = {
+  parent: apimService
+  name: 'agent-gateway-secret'
+  properties: {
+    displayName: 'agent-gateway-secret'
+    secret: true
+    value: gatewaySecret
+  }
+}
+
 resource agentApiPolicy 'Microsoft.ApiManagement/service/apis/policies@2023-09-01-preview' = {
   parent: agentApi
   name: 'policy'
+  dependsOn: [agentGatewaySecret]
   properties: {
     format: 'xml'
     value: agentApiPolicyXml
