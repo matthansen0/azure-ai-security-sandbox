@@ -19,10 +19,16 @@ sys.path.insert(0, str(UPLOADER))
 from citation_documents import document_files
 
 
-def az_output(subscription: str, arguments: list[str]) -> str:
-    result = subprocess.run(["az", *arguments, "--subscription", subscription], capture_output=True, text=True)
+class AzureCliError(RuntimeError):
+    pass
+
+
+def az_output(subscription: str, arguments: list[str], *, timeout: float | None = None) -> str:
+    result = subprocess.run(
+        ["az", *arguments, "--subscription", subscription], capture_output=True, text=True, timeout=timeout,
+    )
     if result.returncode:
-        raise RuntimeError(f"Azure CLI failed ({result.returncode}): {result.stderr.strip()}")
+        raise AzureCliError(f"Azure CLI failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout.strip()
 
 
@@ -133,26 +139,33 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
         raise RuntimeError("Citation upload job did not return an execution name")
 
     deadline = time.monotonic() + 2100
-    while time.monotonic() < deadline:
-        status = az_output(
-            subscription,
-            [
+    read_failures = 0
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            status = az_output(subscription, [
                 "containerapp", "job", "execution", "show", "--resource-group", resource_group,
                 "--name", job, "--job-execution-name", execution, "--query", "properties.status", "-o", "tsv",
-            ]
-        )
-        if status in {"Succeeded", "Failed", "Stopped"}:
-            lease.safe_to_release = True
-            print(f"Citation upload {status.lower()}: {execution}", flush=True)
-            az_output(subscription, [
-                "acr", "repository", "delete", "--name", registry, "--image", image, "--yes", "-o", "none",
-            ])
-            if status != "Succeeded":
-                raise RuntimeError(f"Citation upload {status.lower()}: {execution}")
-            return
-        if status not in {"Unknown", "Running", "Processing", "Degraded"}:
-            raise RuntimeError(f"Citation upload returned unexpected status {status!r}: {execution}")
-        time.sleep(10)
+            ], timeout=min(60, remaining))
+        except (AzureCliError, subprocess.TimeoutExpired) as exc:
+            read_failures += 1
+            if read_failures == 3:
+                raise RuntimeError(f"Could not read citation upload status after 3 attempts: {execution}") from exc
+            print(f"Citation upload status read failed ({read_failures}/3) for {execution}: {exc}",
+                  file=sys.stderr, flush=True)
+        else:
+            read_failures = 0
+            if status in {"Succeeded", "Failed", "Stopped"}:
+                lease.safe_to_release = True
+                print(f"Citation upload {status.lower()}: {execution}", flush=True)
+                az_output(subscription, [
+                    "acr", "repository", "delete", "--name", registry, "--image", image, "--yes", "-o", "none",
+                ])
+                if status != "Succeeded":
+                    raise RuntimeError(f"Citation upload {status.lower()}: {execution}")
+                return
+            if status not in {"Unknown", "Running", "Processing", "Degraded"}:
+                raise RuntimeError(f"Citation upload returned unexpected status {status!r}: {execution}")
+        time.sleep(min(10, max(0, deadline - time.monotonic())))
     raise TimeoutError(f"Citation upload did not finish in time: {execution}")
 
 

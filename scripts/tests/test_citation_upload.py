@@ -116,10 +116,15 @@ def test_invalid_corpus_does_not_start_ingestion(citation_source, monkeypatch, i
     run.assert_not_called()
 
 
-def test_failed_job_execution_is_reported(citation_source, monkeypatch):
+@pytest.mark.parametrize(("status_reads", "error", "terminal"), [
+    (["Unknown", "Failed"], "failed: execution-1", True),
+    (["error", "error", "Unknown", "timeout", "Succeeded"], None, True),
+    (["error", "error", "error"], "after 3 attempts: execution-1", False),
+])
+def test_job_polling_only_cleans_up_after_terminal_status(citation_source, monkeypatch, status_reads, error, terminal):
     (citation_source / "policy.pdf.md5").write_text("source checksum")
     (citation_source / ".local-notes").write_text("not for publication")
-    statuses = iter(["Unknown", "Failed"])
+    statuses = iter(status_reads)
     staged = None
     built_image = None
     deleted_images = []
@@ -156,18 +161,28 @@ def test_failed_job_execution_is_reported(citation_source, monkeypatch):
             ]}]}
             return subprocess.CompletedProcess(command, 0, json.dumps(template), "")
         if "show" in command:
-            return subprocess.CompletedProcess(command, 0, f"{next(statuses)}\n", "")
+            assert not deleted_images
+            assert lease_actions == ["Acquire"]
+            status = next(statuses)
+            if status == "error":
+                return subprocess.CompletedProcess(command, 1, "", "temporary service error")
+            if status == "timeout":
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return subprocess.CompletedProcess(command, 0, f"{status}\n", "")
         if "delete" in command:
             deleted_images.append(command[command.index("--image") + 1])
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(runner.subprocess, "run", run)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    with pytest.raises(RuntimeError, match="failed: execution-1"):
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            runner.main()
+    else:
         runner.main()
     assert built_image is not None
-    assert deleted_images == [built_image]
-    assert lease_actions == ["Acquire", "Release"]
+    assert deleted_images == ([built_image] if terminal else [])
+    assert lease_actions == (["Acquire", "Release"] if terminal else ["Acquire"])
 
 
 def test_ambiguous_job_start_retains_lease(citation_source, monkeypatch):

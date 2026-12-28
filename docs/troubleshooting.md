@@ -48,8 +48,10 @@ the registry. Do not retag these transient images or delete the repository.
 The hook acquires an infinite lease on the `documents` container through the
 Storage management API before indexing and releases it after the upload job
 reaches a terminal state. This serializes cooperating hook runs on different
-machines; manual writes and older hooks do not honor the lease. A stopped
-process, an ambiguous job start, or a status timeout can leave the lease held.
+machines; manual writes and older hooks do not honor the lease. Status reads
+are retried up to three consecutive attempts within the polling window. A
+stopped process, ambiguous job start, or unconfirmed final status can leave
+the lease held.
 Before recovering it, coordinate with other deployers to ensure no hook is
 running and verify every citation upload job execution is terminal. Otherwise,
 breaking the lease can allow an old upload to overwrite a newer publication.

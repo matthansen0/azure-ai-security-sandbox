@@ -137,8 +137,9 @@ The `postprovision` hook stages the sample files, reindexes them with
 Storage using a managed-identity job. `azd deploy` alone does not change
 the document corpus, and the hook does not automatically retire removed
 documents. A management-plane container lease serializes cooperating publication
-runs; see troubleshooting before recovering an interrupted lease. The uploader
-image is deleted after the execution reaches a terminal state. After an
+runs. Status reads are retried; see troubleshooting before recovering a lease
+whose execution status could not be confirmed. The uploader image is deleted
+after the execution reaches a terminal state. After an
 ingestion or upload failure, rerun:
 ```bash
 azd hooks run postprovision
