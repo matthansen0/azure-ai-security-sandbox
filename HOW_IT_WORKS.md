@@ -335,9 +335,10 @@ Soft delete for blobs - recover from accidental deletions.
 The postprovision hook stages the sample documents, indexes them from the
 deploying machine, then uploads the same staged files to the private
 `documents` container via a Container Apps job. App-only deploys do not
-rewrite the files. The job image contains the sample files in the sandbox's
-container registry; do not use sensitive documents without reviewing registry
-access and retention.
+rewrite the files or retire removed files. The job image contains the sample
+files until its execution reaches a terminal state and the manifest is deleted.
+An interrupted run can leave an image behind; do not use sensitive documents
+without reviewing registry access and retention.
 
 **Defender for Storage (optional add-on):**
 

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -13,6 +14,9 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 UPLOADER = ROOT / "app" / "citation-uploader"
+sys.path.insert(0, str(UPLOADER))
+
+from citation_documents import document_files
 
 
 def az_output(subscription: str, arguments: list[str]) -> str:
@@ -29,26 +33,27 @@ def main() -> None:
     registry_endpoint = os.environ["AZURE_CONTAINER_REGISTRY_ENDPOINT"]
     job = os.environ["CITATION_UPLOAD_JOB_NAME"]
     source = ROOT / "upstream" / "data"
-    if not source.is_dir() or source.is_symlink():
-        raise RuntimeError(f"Document source not found: {source}")
-    links = [path for path in source.rglob("*") if path.is_symlink()]
-    if links:
-        raise ValueError(f"Document source contains a symbolic link: {links[0]}")
+    files = document_files(source)
 
-    image = f"citation-uploader:{uuid.uuid4().hex}"
-    build_args = []
+    upload_id = uuid.uuid4().hex
+    image = f"citation-uploader:{upload_id}"
+    build_args = ["--build-arg", f"CITATION_UPLOAD_ID={upload_id}"]
     if index_url := os.environ.get("PIP_INDEX_URL"):
         parsed = urlsplit(index_url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError("PIP_INDEX_URL must be an HTTPS URL without credentials, a query, or a fragment")
-        build_args = ["--build-arg", f"PIP_INDEX_URL={index_url}"]
+        build_args.extend(["--build-arg", f"PIP_INDEX_URL={index_url}"])
 
     with tempfile.TemporaryDirectory(prefix="citation-upload-") as directory:
         context = Path(directory)
-        for name in ("Dockerfile", "requirements.txt", "upload.py"):
+        for name in ("Dockerfile", "requirements.txt", "upload.py", "citation_documents.py"):
             shutil.copy2(UPLOADER / name, context / name)
         staged_documents = context / "documents"
-        shutil.copytree(source, staged_documents, symlinks=True, ignore=shutil.ignore_patterns(".*", "*.md5"))
+        for file in files:
+            staged = staged_documents / file.relative_to(source)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, staged, follow_symlinks=False)
+        document_files(staged_documents)
         print("Indexing the staged citation documents...", flush=True)
         subprocess.run(
             [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "prepdocs-search-only.py"),
@@ -65,6 +70,7 @@ def main() -> None:
             check=True,
         )
 
+        print(f"Built {registry_endpoint}/{image}; preserve it until the job is terminal.", flush=True)
         template = json.loads(az_output(subscription, [
             "containerapp", "job", "show", "--resource-group", resource_group,
             "--name", job, "--query", "properties.template", "-o", "json",
@@ -94,11 +100,14 @@ def main() -> None:
                 "--name", job, "--job-execution-name", execution, "--query", "properties.status", "-o", "tsv",
             ]
         )
-        if status == "Succeeded":
-            print(f"Citation upload succeeded: {execution}", flush=True)
+        if status in {"Succeeded", "Failed", "Stopped"}:
+            print(f"Citation upload {status.lower()}: {execution}", flush=True)
+            az_output(subscription, [
+                "acr", "repository", "delete", "--name", registry, "--image", image, "--yes", "-o", "none",
+            ])
+            if status != "Succeeded":
+                raise RuntimeError(f"Citation upload {status.lower()}: {execution}")
             return
-        if status in {"Failed", "Stopped"}:
-            raise RuntimeError(f"Citation upload {status.lower()}: {execution}")
         if status not in {"Unknown", "Running", "Processing", "Degraded"}:
             raise RuntimeError(f"Citation upload returned unexpected status {status!r}: {execution}")
         time.sleep(10)

@@ -34,6 +34,8 @@ hooks:
   preprovision:
     shell: sh
     run: |
+      sh ./scripts/check-private-storage-upgrade.sh || exit 1
+
       # Recover only exact soft-deleted resources from this azd environment.
       if [ -x ./scripts/recover-soft-deleted.sh ]; then
         ./scripts/recover-soft-deleted.sh || exit 1

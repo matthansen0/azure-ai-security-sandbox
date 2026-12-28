@@ -1,13 +1,16 @@
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "app" / "citation-uploader" / "upload.py"
+sys.path.insert(0, str(MODULE_PATH.parent))
 spec = importlib.util.spec_from_file_location("citation_upload", MODULE_PATH)
 upload = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(upload)
@@ -16,6 +19,11 @@ RUNNER_PATH = Path(__file__).resolve().parents[1] / "run-citation-upload.py"
 runner_spec = importlib.util.spec_from_file_location("citation_upload_runner", RUNNER_PATH)
 runner = importlib.util.module_from_spec(runner_spec)
 runner_spec.loader.exec_module(runner)
+
+SEARCH_PATH = RUNNER_PATH.with_name("prepdocs-search-only.py")
+search_spec = importlib.util.spec_from_file_location("citation_search", SEARCH_PATH)
+search = importlib.util.module_from_spec(search_spec)
+search_spec.loader.exec_module(search)
 
 
 def test_document_files_skip_hidden_and_checksum_files(tmp_path):
@@ -90,14 +98,30 @@ def test_failed_ingestion_stops_before_remote_build(citation_source, monkeypatch
         runner.main()
 
 
+@pytest.mark.parametrize("invalid_input", ["empty", "duplicate"])
+def test_invalid_corpus_does_not_start_ingestion(citation_source, monkeypatch, invalid_input):
+    if invalid_input == "empty":
+        (citation_source / "policy.pdf").unlink()
+    else:
+        (citation_source / "nested").mkdir()
+        (citation_source / "nested" / "policy.pdf").write_bytes(b"duplicate")
+    run = MagicMock()
+    monkeypatch.setattr(runner.subprocess, "run", run)
+    with pytest.raises(ValueError, match="No documents|Duplicate document"):
+        runner.main()
+    run.assert_not_called()
+
+
 def test_failed_job_execution_is_reported(citation_source, monkeypatch):
     (citation_source / "policy.pdf.md5").write_text("source checksum")
     (citation_source / ".local-notes").write_text("not for publication")
     statuses = iter(["Unknown", "Failed"])
     staged = None
+    built_image = None
+    deleted_images = []
 
     def run(command, **kwargs):
-        nonlocal staged
+        nonlocal staged, built_image
         if command[0].endswith("/.venv/bin/python"):
             staged = Path(command[-2]).parent
             assert [path.name for path in staged.iterdir()] == ["policy.pdf"]
@@ -106,6 +130,7 @@ def test_failed_job_execution_is_reported(citation_source, monkeypatch):
         assert command[0] == "az"
         assert command[command.index("--subscription") + 1] == "deployment-subscription"
         if "build" in command:
+            built_image = command[command.index("--image") + 1]
             assert staged == kwargs["cwd"] / "documents"
             assert [path.name for path in staged.iterdir()] == ["policy.pdf"]
             assert (staged / "policy.pdf").read_bytes() == b"%PDF"
@@ -121,9 +146,85 @@ def test_failed_job_execution_is_reported(citation_source, monkeypatch):
             return subprocess.CompletedProcess(command, 0, json.dumps(template), "")
         if "show" in command:
             return subprocess.CompletedProcess(command, 0, f"{next(statuses)}\n", "")
+        if "delete" in command:
+            deleted_images.append(command[command.index("--image") + 1])
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(runner.subprocess, "run", run)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     with pytest.raises(RuntimeError, match="failed: execution-1"):
         runner.main()
+    assert built_image is not None
+    assert deleted_images == [built_image]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload_succeeds", [True, False])
+async def test_search_prunes_only_stale_sections_after_verified_upload(upload_succeeds):
+    existing = MagicMock()
+    existing.__aiter__.return_value = [{"id": "page-0"}, {"id": "old-page"}]
+    existing.get_count = AsyncMock(return_value=2)
+    client = AsyncMock()
+    client.search.return_value = existing
+    client.delete_documents.return_value = [SimpleNamespace(key="old-page", succeeded=True)]
+
+    async def replace():
+        client.delete_documents.assert_not_called()
+        results = [SimpleNamespace(key="page-0", succeeded=upload_succeeds, error_message="write failed")]
+        search.verify_results("upload", {"page-0"}, results)
+        return {"page-0"}
+
+    if upload_succeeds:
+        await search.refresh_document(client, "Plan's policy.pdf", replace)
+        client.delete_documents.assert_awaited_once_with([{"id": "old-page"}])
+    else:
+        with pytest.raises(RuntimeError, match="write failed"):
+            await search.refresh_document(client, "Plan's policy.pdf", replace)
+        client.delete_documents.assert_not_called()
+    assert client.search.call_args.kwargs["filter"] == "sourcefile eq 'Plan''s policy.pdf'"
+
+
+@pytest.mark.asyncio
+async def test_incomplete_search_enumeration_does_not_change_index():
+    existing = MagicMock()
+    existing.__aiter__.return_value = [{"id": "page-0"}]
+    existing.get_count = AsyncMock(return_value=2)
+    client = AsyncMock(search=AsyncMock(return_value=existing))
+    write = AsyncMock(return_value={"page-0"})
+    with pytest.raises(RuntimeError, match="Cannot safely enumerate"):
+        await search.refresh_document(client, "policy.pdf", write)
+    write.assert_not_called()
+    client.delete_documents.assert_not_called()
+
+
+@pytest.mark.parametrize(("group_exists", "legacy", "exit_code"), [
+    ("false", "", 0), ("true", "", 0), ("true", "cae-legacy", 1), ("error", "", 2),
+])
+def test_upgrade_guard_uses_target_group_and_fails_closed(tmp_path, monkeypatch, group_exists, legacy, exit_code):
+    az = tmp_path / "az"
+    az.write_text(
+        """#!/usr/bin/env sh
+case "$*" in
+  "group exists --name rg-test --subscription sandbox -o tsv")
+    [ "$GROUP_EXISTS" != error ] || exit 2
+    printf '%s\\n' "$GROUP_EXISTS"
+    ;;
+  "containerapp env list --resource-group rg-test --subscription sandbox "*)
+    [ "$GROUP_EXISTS" = true ] || exit 3
+    printf '%s\\n' "$LEGACY"
+    ;;
+  *) exit 3 ;;
+esac
+"""
+    )
+    az.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("AZURE_ENV_NAME", "test")
+    monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", "sandbox")
+    monkeypatch.setenv("GROUP_EXISTS", group_exists)
+    monkeypatch.setenv("LEGACY", legacy)
+    result = subprocess.run(["sh", str(RUNNER_PATH.with_name("check-private-storage-upgrade.sh"))],
+                            capture_output=True, text=True)
+    assert result.returncode == exit_code
+    if legacy:
+        assert "Select a new azd environment" in result.stderr

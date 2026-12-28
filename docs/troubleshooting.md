@@ -25,14 +25,25 @@ including opening a PDF cited in the answer. The postprovision hook stages
 the sample files, indexes them in Search, then builds and runs a managed-identity
 job inside the Container Apps VNet to upload the same files to private Blob
 Storage. Rerun `azd hooks run postprovision` after fixing a failed ingestion or
-upload. Use the same hook to refresh the sample corpus; `azd deploy` does not
-change it. Search and Blob updates are not atomic, so avoid serving traffic
-while changing the sample documents.
+upload. Present files can be refreshed, but a refresh does not remove or
+rename existing content. To retire documents, provision a new environment
+with the desired corpus, or remove the exact filename's Search sections
+first and then its blob from `documents` using private network access. Verify
+that Search no longer returns the file and that its content URL no longer
+opens. Removing a file from the checkout alone does neither. The index and
+container do not track ownership of previously published files, so the hook
+does not infer which existing documents to delete. `azd deploy` does not
+change the corpus. Search and Blob updates are not atomic, so avoid serving
+traffic while changing the sample documents.
 
 The upload job build accepts `PIP_INDEX_URL` for an approved HTTPS package
 index; credentials, query strings, and fragments are not supported in that
-build argument. The local sample files are included in the job image stored in
-the deployment's container registry.
+build argument. The job image contains the sample files. The deployment
+principal needs ACR image deletion permission: the hook deletes the exact
+execution image manifest once Azure reports a terminal status. If a run is
+interrupted or the execution status cannot be confirmed, confirm no running
+execution references the logged image before deleting that manifest from
+the registry. Do not retag these transient images or delete the repository.
 
 ## Other azd Commands
 

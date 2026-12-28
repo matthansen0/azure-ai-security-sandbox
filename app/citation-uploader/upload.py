@@ -5,27 +5,7 @@ from pathlib import Path
 
 from azure.identity import ManagedIdentityCredential
 from azure.storage.blob import BlobServiceClient, ContentSettings
-
-
-def document_files(root: Path) -> list[Path]:
-    if not root.is_dir():
-        raise ValueError(f"Document directory does not exist: {root}")
-    files = sorted(
-        path for path in root.rglob("*")
-        if path.is_file()
-        and not path.name.endswith(".md5")
-        and not any(part.startswith(".") for part in path.relative_to(root).parts)
-    )
-    if not files:
-        raise ValueError(f"No documents found in {root}")
-    names: set[str] = set()
-    for path in files:
-        if path.is_symlink():
-            raise ValueError(f"Document is a symbolic link: {path}")
-        if path.name in names:
-            raise ValueError(f"Duplicate document name: {path.name}")
-        names.add(path.name)
-    return files
+from citation_documents import document_files
 
 
 def main(root: Path) -> None:

@@ -29,7 +29,8 @@ This adds a virtual network, private DNS and a private endpoint to the deploymen
 
 Existing deployments with an Azure-managed Container Apps network need a new
 environment: Azure does not allow changing that network to VNet integration
-in place. Plan migration and retain the old environment until verified.
+in place. The preprovision hook blocks these upgrades before changing Storage.
+Plan migration and retain the old environment until verified.
 
 The agent API is exposed through APIM using subscription keys. APIM uses a
 separate generated secret to reach the agent; this is not per-user Entra
