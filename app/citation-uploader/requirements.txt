@@ -1,2 +1,3 @@
 azure-identity>=1.15,<2
+azure-search-documents>=11.6,<12
 azure-storage-blob>=12.22,<13

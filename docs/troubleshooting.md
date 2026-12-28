@@ -25,16 +25,33 @@ including opening a PDF cited in the answer. The postprovision hook stages
 the sample files, indexes them in Search, then builds and runs a managed-identity
 job inside the Container Apps VNet to upload the same files to private Blob
 Storage. Rerun `azd hooks run postprovision` after fixing a failed ingestion or
-upload. Present files can be refreshed, but a refresh does not remove or
-rename existing content. To retire documents, provision a new environment
-with the desired corpus, or remove the exact filename's Search sections
-first and then its blob from `documents` using private network access. Verify
-that Search no longer returns the file and that its content URL no longer
-opens. Removing a file from the checkout alone does neither. The index and
-container do not track ownership of previously published files, so the hook
-does not infer which existing documents to delete. `azd deploy` does not
-change the corpus. Search and Blob updates are not atomic, so avoid serving
-traffic while changing the sample documents.
+upload.
+
+### Refresh or retire a citation document
+
+1. Change the reference corpus and run `azd hooks run postprovision -e <environment>`.
+   The corpus must still contain at least one file. `azd deploy` does not
+   index, upload, or retire documents.
+2. After indexing and uploading all current files, the job removes Search
+   sections marked as published by the hook for each omitted, hook-owned
+   blob. It then deletes that blob only if its ETag has not changed.
+   A rename is a new file plus retirement of the previous filename.
+3. Verify Search no longer returns the old file and its content URL no
+   longer opens. Run the validator to check that current citations open.
+
+On an existing VNet-integrated environment, provision the updated citation
+job and its Search role before running the new hook. The first run marks the
+current corpus; it cannot infer ownership of files already missing from the
+checkout. For those legacy files, remove the exact filename's Search
+sections, then its blob using private network access. Untracked files
+that are not in the published corpus are left alone.
+
+Search and Blob updates are not atomic. Avoid serving traffic or writing
+documents manually during publication. If upload or retirement fails, keep
+the same desired corpus and rerun the hook. Blob soft-delete retains deleted
+data per the account retention policy; this is not permanent erasure.
+
+### Recover an interrupted publication
 
 The upload job build accepts `PIP_INDEX_URL` for an approved HTTPS package
 index; credentials, query strings, and fragments are not supported in that

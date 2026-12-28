@@ -92,7 +92,7 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
             source: Path, files: list[Path], image: str, build_args: list[str], lease: PublicationLease) -> None:
     with tempfile.TemporaryDirectory(prefix="citation-upload-") as directory:
         context = Path(directory)
-        for name in ("Dockerfile", "requirements.txt", "upload.py", "citation_documents.py"):
+        for name in ("Dockerfile", "requirements.txt", "upload.py", "citation_documents.py", "citation_search.py"):
             shutil.copy2(UPLOADER / name, context / name)
         staged_documents = context / "documents"
         for file in files:

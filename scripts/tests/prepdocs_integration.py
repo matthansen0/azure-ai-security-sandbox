@@ -45,11 +45,18 @@ class PrepdocsWiringTest(unittest.TestCase):
 
         with patch.object(SearchClient, "search", AsyncMock(return_value=existing)), \
                 patch.object(SearchClient, "upload_documents", upload), \
+                patch.dict("os.environ", {
+                    "AZURE_STORAGE_BLOB_ENDPOINT": "https://example.blob.core.windows.net",
+                    "AZURE_STORAGE_CONTAINER": "documents",
+                }), \
                 patch.object(module.runpy, "run_path", side_effect=lambda *args, **kwargs: asyncio.run(exercise())):
             module.main()
 
         self.assertEqual([document["id"] for document in uploads], ["policy-page-0"])
         self.assertEqual(uploads[0]["sourcefile"], "policy.pdf")
+        self.assertEqual(
+            uploads[0]["storageUrl"], "https://example.blob.core.windows.net/documents/policy.pdf#sandbox-citations-v1",
+        )
 
 
 if __name__ == "__main__":

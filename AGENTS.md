@@ -43,7 +43,7 @@ User → Azure Front Door (WAF) → Azure API Management (AI Gateway) → Contai
   - `container-apps.bicep` - Container Apps with managed identity
   - `container-registry.bicep` - ACR for container images
   - `network.bicep` - Container Apps VNet and private Blob DNS
-  - `citation-upload-job.bicep` - Managed-identity job for private Blob uploads
+  - `citation-upload-job.bicep` - Managed-identity job for private Blob uploads and owned citation retirement in Search and Blob
   - `cosmos-db.bicep` - Chat history storage
   - `front-door.bicep` - AFD + WAF policy
   - `monitoring.bicep` - Log Analytics + App Insights
@@ -135,9 +135,10 @@ azd up  # Full lab deployment with AFD, APIM, and the IT Admin Agent
 The `postprovision` hook stages the sample files, reindexes them with
 `scripts/prepdocs-search-only.py`, then uploads the same files to private Blob
 Storage using a managed-identity job. `azd deploy` alone does not change
-the document corpus, and the hook does not automatically retire removed
-documents. A management-plane container lease serializes cooperating publication
-runs. Status reads are retried; see troubleshooting before recovering a lease
+the document corpus. After a successful upload, the job retires only omitted
+files marked as published by the hook, deleting their marked Search sections
+before their blobs. A management-plane container lease serializes cooperating
+publication runs. Status reads are retried; see troubleshooting before recovering a lease
 whose execution status could not be confirmed. The uploader image is deleted
 after the execution reaches a terminal state. After an
 ingestion or upload failure, rerun:

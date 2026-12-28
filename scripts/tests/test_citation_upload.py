@@ -47,16 +47,27 @@ def test_empty_directory_is_rejected(tmp_path):
         upload.document_files(tmp_path)
 
 
-def test_upload_uses_managed_identity_and_document_container(tmp_path, monkeypatch):
-    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+@pytest.fixture
+def uploader_clients(monkeypatch):
     monkeypatch.setenv("AZURE_CLIENT_ID", "identity-client-id")
     monkeypatch.setenv("AZURE_STORAGE_BLOB_ENDPOINT", "https://example.blob.core.windows.net")
     monkeypatch.setenv("AZURE_STORAGE_CONTAINER", "documents")
+    monkeypatch.setenv("AZURE_SEARCH_ENDPOINT", "https://example.search.windows.net")
+    monkeypatch.setenv("AZURE_SEARCH_INDEX", "documents")
     credential = MagicMock()
     service = MagicMock()
+    search = MagicMock()
     monkeypatch.setattr(upload, "ManagedIdentityCredential", credential)
     monkeypatch.setattr(upload, "BlobServiceClient", service)
+    monkeypatch.setattr(upload, "SearchClient", search)
     container = service.return_value.__enter__.return_value.get_container_client.return_value
+    container.container_name = "documents"
+    return credential, container, search.return_value.__enter__.return_value
+
+
+def test_upload_uses_managed_identity_and_document_container(tmp_path, uploader_clients):
+    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+    credential, container, _ = uploader_clients
     content = []
     container.upload_blob.side_effect = lambda **kwargs: content.append(kwargs["data"].read())
 
@@ -68,6 +79,59 @@ def test_upload_uses_managed_identity_and_document_container(tmp_path, monkeypat
     assert content == [b"%PDF"]
     assert kwargs["overwrite"] is True
     assert kwargs["content_settings"].content_type == "application/pdf"
+    assert kwargs["metadata"] == {"sandbox_citation_publisher": "v1"}
+
+
+@pytest.mark.parametrize("search_write_succeeds", [True, False])
+def test_retirement_only_targets_owned_files_after_publication(tmp_path, uploader_clients, search_write_succeeds):
+    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+    _, container, search_client = uploader_clients
+    retired = "Old's Plan.pdf"
+    owner = {"sandbox_citation_publisher": "v1"}
+    container.list_blobs.return_value = [
+        SimpleNamespace(name="policy.pdf", metadata=owner, etag="current"),
+        SimpleNamespace(name="manual.pdf", metadata={}, etag="untracked"),
+        SimpleNamespace(name=retired, metadata=owner, etag="prior-publication"),
+    ]
+    sections = MagicMock()
+    sections.__iter__.return_value = iter([{"id": "published-section"}])
+    sections.get_count.return_value = 1
+    search_client.search.return_value = sections
+
+    def delete_sections(batch):
+        container.upload_blob.assert_called_once()
+        container.delete_blob.assert_not_called()
+        return [SimpleNamespace(key="published-section", succeeded=search_write_succeeds, error_message="write failed")]
+
+    search_client.delete_documents.side_effect = delete_sections
+    if search_write_succeeds:
+        upload.main(tmp_path)
+        container.delete_blob.assert_called_once_with(
+            retired, etag="prior-publication", match_condition=upload.MatchConditions.IfNotModified,
+        )
+    else:
+        with pytest.raises(RuntimeError, match="Search delete failed"):
+            upload.main(tmp_path)
+        container.delete_blob.assert_not_called()
+    search_client.search.assert_called_once()
+    assert search_client.search.call_args.kwargs["filter"] == (
+        "sourcefile eq 'Old''s Plan.pdf' and storageUrl eq "
+        "'https://example.blob.core.windows.net/documents/Old%27s%20Plan.pdf#sandbox-citations-v1'"
+    )
+    search_client.delete_documents.assert_called_once_with([{"id": "published-section"}])
+
+
+def test_failed_blob_upload_does_not_start_retirement(tmp_path, uploader_clients):
+    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+    _, container, search_client = uploader_clients
+    container.upload_blob.side_effect = RuntimeError("upload failed")
+
+    with pytest.raises(RuntimeError, match="upload failed"):
+        upload.main(tmp_path)
+
+    container.list_blobs.assert_not_called()
+    search_client.search.assert_not_called()
+    container.delete_blob.assert_not_called()
 
 
 @pytest.fixture

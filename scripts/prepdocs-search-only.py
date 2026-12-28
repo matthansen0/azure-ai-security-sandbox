@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import runpy
 import sys
 from collections.abc import Awaitable, Callable
@@ -12,38 +13,30 @@ if TYPE_CHECKING:
     from azure.search.documents.models import IndexingResult
 
 
-def verify_results(action: str, expected: set[str], results: list["IndexingResult"]) -> None:
-    errors = [f"{result.key}: {result.error_message}" for result in results if not result.succeeded]
-    if errors:
-        raise RuntimeError(f"Search {action} failed: {'; '.join(errors)}")
-    if {result.key for result in results} != expected:
-        raise RuntimeError(f"Search {action} did not acknowledge every document")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app" / "citation-uploader"))
+
+from citation_search import delete_batches, published_blob_url, section_filter, verify_results, verify_section_count
 
 
 async def refresh_document(
     client: "SearchClient", filename: str, write_replacement: Callable[[], Awaitable[set[str]]],
 ) -> None:
-    escaped = filename.replace("'", "''")
     existing = await client.search(
-        search_text="", filter=f"sourcefile eq '{escaped}'", select=["id"], include_total_count=True,
+        search_text="", filter=section_filter(filename), select=["id"], include_total_count=True,
     )
     previous_ids = {result["id"] async for result in existing}
-    if await existing.get_count() != len(previous_ids):
-        raise RuntimeError(f"Cannot safely enumerate all existing Search sections for {filename}")
+    verify_section_count(filename, previous_ids, await existing.get_count())
 
     written_ids = await write_replacement()
     if not written_ids:
         raise RuntimeError(f"Search did not write any replacement sections for {filename}")
-    stale_ids = previous_ids - written_ids
-    stale = sorted(stale_ids)
-    for offset in range(0, len(stale), 1000):
-        batch = stale[offset:offset + 1000]
-        result = await client.delete_documents([{"id": key} for key in batch])
-        verify_results("delete", set(batch), result)
+    for batch in delete_batches(previous_ids - written_ids):
+        verify_results("delete", {doc["id"] for doc in batch}, await client.delete_documents(batch))
 
 
 def main() -> None:
-    upstream = Path(__file__).resolve().parents[1] / "upstream" / "app" / "backend"
+    upstream = ROOT / "upstream" / "app" / "backend"
     sys.path.insert(0, str(upstream))
 
     from azure.search.documents.aio import SearchClient
@@ -69,6 +62,11 @@ def main() -> None:
         return None
 
     async def replace_indexed_sections(self: SearchManager, sections: list[Section], url: str | None = None) -> None:
+        filename = sections[0].content.filename()
+        url = published_blob_url(
+            os.environ["AZURE_STORAGE_BLOB_ENDPOINT"], os.environ["AZURE_STORAGE_CONTAINER"], filename,
+        )
+
         async def write_replacement() -> set[str]:
             keys: set[str] = set()
             token = acknowledged.set(keys)
@@ -79,7 +77,7 @@ def main() -> None:
                 acknowledged.reset(token)
 
         async with self.search_info.create_search_client() as client:
-            await refresh_document(client, sections[0].content.filename(), write_replacement)
+            await refresh_document(client, filename, write_replacement)
 
     strategy.SearchClient = VerifiedSearchClient
     BlobManager.upload_blob = skip_document_upload

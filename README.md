@@ -24,7 +24,10 @@ azd up
 
 Blob Storage uses a private endpoint. The postprovision hook indexes the sample
 documents and runs a managed-identity Container Apps job to upload the same
-files so citation links can open. App-only deploys leave the documents alone.
+files so citation links can open. After a successful upload, the job retires
+files that this hook previously published and the current corpus omits.
+It leaves untracked files alone. App-only deploys do not change the corpus.
+See [citation refresh and cleanup](docs/troubleshooting.md#refresh-or-retire-a-citation-document).
 This adds a virtual network, private DNS and a private endpoint to the deployment.
 
 Existing deployments with an Azure-managed Container Apps network need a new

@@ -111,6 +111,10 @@ Storage Blob Data Contributor access to the `documents` container. If you
 don't have that network access, skip this exercise; don't enable public access
 or Shared Key.
 
+The citation job only automatically retires files it previously published.
+Clean up this manually uploaded test file yourself; a corpus refresh will
+not delete it.
+
 1. Create a text file on your local machine named `test-eicar.txt` with this content (it's a harmless antivirus test pattern, **not** actual malware):
    ```
    X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*

@@ -308,7 +308,7 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 - **Azure AI Search (Basic tier)** - Vector + full-text search
 - **Azure Storage Account** - Document storage
 - **Private endpoint and DNS** - Blob access from the Container Apps virtual network
-- **Citation upload job** - Uploads the indexed sample documents to private Blob Storage with a managed identity scoped to the `documents` container
+- **Citation upload job** - Publishes and retires sample files using a managed identity scoped to the `documents` container and `documents` Search index
 
 ### Why This Configuration
 
@@ -334,8 +334,20 @@ Soft delete for blobs - recover from accidental deletions.
 
 The postprovision hook stages the sample documents, indexes them from the
 deploying machine, then uploads the same staged files to the private
-`documents` container via a Container Apps job. App-only deploys do not
-rewrite the files or retire removed files. The job image contains the sample
+`documents` container via a Container Apps job. Once uploads succeed, the job
+uses Blob metadata and the tagged source URL on Search sections to retire
+only content published by the hook.
+
+```mermaid
+flowchart LR
+    Hook["azd postprovision (publication lease)"] -->|Index staged files| Search["Azure AI Search: documents"]
+    Hook -->|Run with matching files| Job["Citation job in the VNet"]
+    Job -->|1. Upload current files| Blob["Private Blob: documents"]
+    Job -->|2. Remove previously published sections| Search
+    Job -->|3. Delete their blobs if unchanged| Blob
+```
+
+App-only deploys do not publish or retire files. The job image contains the sample
 files until its execution reaches a terminal state and the manifest is deleted.
 An interrupted run can leave an image behind; do not use sensitive documents
 without reviewing registry access and retention.
