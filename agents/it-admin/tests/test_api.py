@@ -2,6 +2,7 @@
 # Run with: pytest tests/ -v
 
 import pytest
+import runpy
 import sys
 from unittest.mock import patch, MagicMock, AsyncMock
 from fastapi.testclient import TestClient
@@ -22,12 +23,38 @@ def gateway_secret(monkeypatch):
 
 
 class TestGatewayAuthentication:
-    @pytest.mark.parametrize("path", ["/tools", "/chat", "/docs"])
-    def test_missing_or_invalid_key_is_rejected(self, path):
-        assert TestClient(app).get(path).status_code == 401
+    @pytest.mark.parametrize(("method", "path", "body"), [
+        ("GET", "/tools", None),
+        ("POST", "/chat", {"message": "Check system health"}),
+        ("GET", "/docs", None),
+    ])
+    def test_missing_or_invalid_key_is_rejected(self, method, path, body):
+        assert TestClient(app).request(method, path, json=body).status_code == 401
         for key in (b"", b"wrong", b"\xff"):
-            response = client.get(path, headers={"X-Agent-Gateway-Key": key})
+            response = client.request(method, path, json=body, headers={"X-Agent-Gateway-Key": key})
             assert response.status_code == 401
+
+    def test_preflight_allows_gateway_header_but_chat_still_requires_it(self, monkeypatch):
+        origin = "http://localhost:3000"
+        monkeypatch.setenv("AGENT_CORS_ORIGINS", origin)
+        browser = TestClient(runpy.run_path(app_module.__file__)["app"])
+        headers = {
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type,x-agent-gateway-key",
+        }
+        preflight = browser.options("/chat", headers=headers)
+        assert preflight.status_code == 200
+        assert preflight.headers["access-control-allow-origin"] == origin
+        assert "x-agent-gateway-key" in preflight.headers["access-control-allow-headers"].lower()
+
+        rejected = browser.options("/chat", headers=headers | {"Origin": "http://localhost:3001"})
+        assert rejected.status_code == 400
+        assert "access-control-allow-origin" not in rejected.headers
+
+        unauthorized = browser.post("/chat", headers={"Origin": origin}, json={"message": "Check system health"})
+        assert unauthorized.status_code == 401
+        assert unauthorized.headers["access-control-allow-origin"] == origin
 
     def test_valid_key_reaches_endpoint(self):
         assert client.get("/tools").status_code == 200

@@ -308,7 +308,7 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 - **Azure AI Search (Basic tier)** - Vector + full-text search
 - **Azure Storage Account** - Document storage
 - **Private endpoint and DNS** - Blob access from the Container Apps virtual network
-- **Citation upload job** - Uploads the same local sample documents to private Blob Storage with managed identity after deployment
+- **Citation upload job** - Uploads the indexed sample documents to private Blob Storage with a managed identity scoped to the `documents` container
 
 ### Why This Configuration
 
@@ -332,11 +332,12 @@ deleteRetentionPolicy: {
 
 Soft delete for blobs - recover from accidental deletions.
 
-Search ingestion runs from the deploying machine without Blob uploads. After
-the app is deployed, a Container Apps job uploads the source files to the
-private `documents` container, allowing the app to serve cited PDFs. The job
-image contains those source files in the sandbox's container registry; do not
-use sensitive documents without reviewing registry access and retention.
+The postprovision hook stages the sample documents, indexes them from the
+deploying machine, then uploads the same staged files to the private
+`documents` container via a Container Apps job. App-only deploys do not
+rewrite the files. The job image contains the sample files in the sandbox's
+container registry; do not use sensitive documents without reviewing registry
+access and retention.
 
 **Defender for Storage (optional add-on):**
 

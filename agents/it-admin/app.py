@@ -37,16 +37,6 @@ app = FastAPI(
     version="0.1.0"
 )
 
-# CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv("AGENT_CORS_ORIGINS", "").split(",") if origin.strip()],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["content-type"],
-)
-
-
 @app.middleware("http")
 async def require_gateway_key(request: Request, call_next):
     if request.url.path == "/health":
@@ -61,6 +51,16 @@ async def require_gateway_key(request: Request, call_next):
     if not secrets.compare_digest(supplied_key.encode("utf-8"), gateway_key.encode("utf-8")):
         return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
     return await call_next(request)
+
+
+# CORS must handle browser preflights before gateway authentication.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[origin.strip() for origin in os.getenv("AGENT_CORS_ORIGINS", "").split(",") if origin.strip()],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["content-type", "X-Agent-Gateway-Key"],
+)
 
 # Configuration from environment
 AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT", "")

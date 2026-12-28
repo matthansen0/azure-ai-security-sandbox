@@ -374,14 +374,20 @@ PDF_CITATION=""
 if [[ "${HTTP_FD:-}" == "200" ]]; then
   PDF_CITATION=$(python3 - "$VALIDATION_DIR/frontdoor-chat.json" <<'PY'
 import json
+import re
 import sys
 from urllib.parse import quote
 
 with open(sys.argv[1], encoding="utf-8") as response:
     data = json.load(response)
-for citation in data.get("context", {}).get("data_points", {}).get("text", []):
-    source = citation.split(": ", 1)[0].split("#", 1)[0]
-    if source.lower().endswith(".pdf"):
+answer = data.get("output_text") or data.get("message", {}).get("content", "")
+citations = data.get("context", {}).get("data_points", {}).get("citations", [])
+for reference in re.findall(r"\[([^\]]+)\]", answer):
+    if not any(citation.endswith(reference) for citation in citations):
+        continue
+    cleaned = re.sub(r"\s*\(.*?\)\s*$", "", reference).strip()
+    source = cleaned.split("#", 1)[0]
+    if "/" not in source and source.lower().endswith(".pdf"):
         print(quote(source, safe=""))
         break
 PY

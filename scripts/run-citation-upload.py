@@ -15,20 +15,21 @@ ROOT = Path(__file__).resolve().parents[1]
 UPLOADER = ROOT / "app" / "citation-uploader"
 
 
-def az_output(arguments: list[str]) -> str:
-    result = subprocess.run(["az", *arguments], capture_output=True, text=True)
+def az_output(subscription: str, arguments: list[str]) -> str:
+    result = subprocess.run(["az", *arguments, "--subscription", subscription], capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f"Azure CLI failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout.strip()
 
 
 def main() -> None:
+    subscription = os.environ["AZURE_SUBSCRIPTION_ID"]
     resource_group = os.environ["RESOURCE_GROUP_NAME"]
     registry = os.environ["AZURE_CONTAINER_REGISTRY_NAME"]
     registry_endpoint = os.environ["AZURE_CONTAINER_REGISTRY_ENDPOINT"]
     job = os.environ["CITATION_UPLOAD_JOB_NAME"]
     source = ROOT / "upstream" / "data"
-    if not source.is_dir():
+    if not source.is_dir() or source.is_symlink():
         raise RuntimeError(f"Document source not found: {source}")
     links = [path for path in source.rglob("*") if path.is_symlink()]
     if links:
@@ -46,14 +47,25 @@ def main() -> None:
         context = Path(directory)
         for name in ("Dockerfile", "requirements.txt", "upload.py"):
             shutil.copy2(UPLOADER / name, context / name)
-        shutil.copytree(source, context / "documents", symlinks=True)
+        staged_documents = context / "documents"
+        shutil.copytree(source, staged_documents, symlinks=True, ignore=shutil.ignore_patterns(".*", "*.md5"))
+        print("Indexing the staged citation documents...", flush=True)
         subprocess.run(
-            ["az", "acr", "build", "--registry", registry, "--image", image, *build_args, "--file", "Dockerfile", "."],
+            [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "prepdocs-search-only.py"),
+             f"{staged_documents}/*", "--verbose"],
+            check=True,
+        )
+        for checksum in staged_documents.rglob("*.md5"):
+            checksum.unlink()
+
+        subprocess.run(
+            ["az", "acr", "build", "--subscription", subscription, "--registry", registry,
+             "--image", image, *build_args, "--file", "Dockerfile", "."],
             cwd=context,
             check=True,
         )
 
-        template = json.loads(az_output([
+        template = json.loads(az_output(subscription, [
             "containerapp", "job", "show", "--resource-group", resource_group,
             "--name", job, "--query", "properties.template", "-o", "json",
         ]))
@@ -64,6 +76,7 @@ def main() -> None:
         template_path = context / "execution.json"
         template_path.write_text(json.dumps(template), encoding="utf-8")
         execution = az_output(
+            subscription,
             [
                 "containerapp", "job", "start", "--resource-group", resource_group,
                 "--name", job, "--yaml", str(template_path), "--query", "name", "-o", "tsv",
@@ -75,6 +88,7 @@ def main() -> None:
     deadline = time.monotonic() + 2100
     while time.monotonic() < deadline:
         status = az_output(
+            subscription,
             [
                 "containerapp", "job", "execution", "show", "--resource-group", resource_group,
                 "--name", job, "--job-execution-name", execution, "--query", "properties.status", "-o", "tsv",

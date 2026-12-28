@@ -210,6 +210,7 @@ module citationUploadJob 'modules/citation-upload-job.bicep' = {
     containerRegistryName: containerRegistry.outputs.name
     containerRegistryLoginServer: containerRegistry.outputs.loginServer
     storageAccountName: storage.outputs.storageAccountName
+    documentsContainerName: storage.outputs.documentsContainerName
   }
 }
 

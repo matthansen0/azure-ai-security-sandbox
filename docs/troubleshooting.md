@@ -21,12 +21,15 @@ az bicep build --file infra/main.bicep --outfile /tmp/azure-ai-security-sandbox-
 The agent test suite is in `agents/it-admin/tests/`: `test_api.py` covers API behavior, `test_tools.py` covers tool behavior, and `conftest.py` supplies shared fixtures.
 
 After deployment, run `bash scripts/validate.sh` for end-to-end lab validation,
-including opening a cited PDF. The postprovision hook indexes Search without
-Blob uploads; the postdeploy hook builds and runs a managed-identity job inside
-the Container Apps VNet to upload documents to private Blob Storage. Rerun
-`azd hooks run postdeploy` after fixing a failed upload.
+including opening a PDF cited in the answer. The postprovision hook stages
+the sample files, indexes them in Search, then builds and runs a managed-identity
+job inside the Container Apps VNet to upload the same files to private Blob
+Storage. Rerun `azd hooks run postprovision` after fixing a failed ingestion or
+upload. Use the same hook to refresh the sample corpus; `azd deploy` does not
+change it. Search and Blob updates are not atomic, so avoid serving traffic
+while changing the sample documents.
 
-The postdeploy build accepts `PIP_INDEX_URL` for an approved HTTPS package
+The upload job build accepts `PIP_INDEX_URL` for an approved HTTPS package
 index; credentials, query strings, and fragments are not supported in that
 build argument. The local sample files are included in the job image stored in
 the deployment's container registry.

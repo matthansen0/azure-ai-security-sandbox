@@ -22,10 +22,10 @@ azd auth login
 azd up
 ```
 
-Blob Storage uses a private endpoint. After provisioning, the deployment builds
-and runs a managed-identity Container Apps job to upload the indexed documents
-so citation links can open. This adds a virtual network, private DNS and a
-private endpoint to the deployment.
+Blob Storage uses a private endpoint. The postprovision hook indexes the sample
+documents and runs a managed-identity Container Apps job to upload the same
+files so citation links can open. App-only deploys leave the documents alone.
+This adds a virtual network, private DNS and a private endpoint to the deployment.
 
 Existing deployments with an Azure-managed Container Apps network need a new
 environment: Azure does not allow changing that network to VNet integration

@@ -114,7 +114,7 @@ State tracking is written locally under `.defender/` (ignored by git).
 | `.github/scripts/lab_rot_watch.py` | Weekly high-signal checks for lab/validator parity and confirmed broken links |
 | `scripts/preflight-check.sh` | Regional Search and exact OpenAI model/SKU/quota validation |
 | `scripts/prepdocs-search-only.py` | Policy-aware Search ingestion fallback when Blob public access is disabled |
-| `scripts/run-citation-upload.py` | Builds and runs the private Blob upload job after deployment |
+| `scripts/run-citation-upload.py` | Stages and indexes documents, then builds and runs the private Blob upload job during postprovision |
 | `docs/architecture/azure-ai-security-sandbox.architecture.html` | Interactive Archify system map; generated from the adjacent typed JSON source |
 | `docs/responsible-ai.md` | Responsible AI control, evidence, and production-gap mapping |
 | `agents/it-admin/app.py` | IT Admin Agent FastAPI application |
@@ -131,12 +131,12 @@ azd up  # Full lab deployment with AFD, APIM, and the IT Admin Agent
 
 
 ### Populate Search Index
-The `postprovision` hook indexes data with `scripts/prepdocs-search-only.py`;
-the `postdeploy` hook builds and runs a managed-identity job in the VNet to
-upload the same source files to private Blob Storage. The job image contains
-the source documents. After an upload failure, rerun:
+The `postprovision` hook stages the sample files, reindexes them with
+`scripts/prepdocs-search-only.py`, then uploads the same files to private Blob
+Storage using a managed-identity job. `azd deploy` alone does not change
+the document corpus. After an ingestion or upload failure, rerun:
 ```bash
-azd hooks run postdeploy
+azd hooks run postprovision
 ```
 
 ### Validate All Functionality
