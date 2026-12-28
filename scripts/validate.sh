@@ -86,6 +86,7 @@ APIM_DEVELOPER_PORTAL_URL=$(get_azd_value APIM_DEVELOPER_PORTAL_URL)
 AGENT_API_URL=$(get_azd_value AGENT_API_URL)
 SEARCH_INDEX=$(get_azd_value AZURE_SEARCH_INDEX)
 SAMPLE_CONTAINER=$(get_azd_value AZURE_STORAGE_CONTAINER)
+STORAGE_ACCOUNT=$(get_azd_value AZURE_STORAGE_ACCOUNT)
 
 # APIM key
 APIM_KEY=""
@@ -338,6 +339,14 @@ fi
 # ---------------------------------------------------------------------------
 header "Lab 5b: RAG Pipeline (Search + Backend)"
 
+if [[ -n "$STORAGE_ACCOUNT" ]] && STORAGE_SECURITY=$(az storage account show -g "$RG" -n "$STORAGE_ACCOUNT" \
+  --query '{network:publicNetworkAccess, sharedKey:allowSharedKeyAccess, publicBlob:allowBlobPublicAccess}' -o json) \
+  && jq -e '.network == "Disabled" and .sharedKey == false and .publicBlob == false' <<< "$STORAGE_SECURITY" >/dev/null; then
+  pass "L5b: Storage public network, Shared Key and anonymous Blob access are disabled"
+else
+  fail "L5b: Could not verify Storage public network, Shared Key and anonymous Blob access are disabled"
+fi
+
 BACKEND_DOCUMENTS=$(az containerapp show -g "$RG" -n "$BACKEND_CA" \
   --query 'properties.template.containers[0].env' -o json)
 if [[ -n "$SAMPLE_CONTAINER" && -n "$SEARCH_INDEX" ]] && jq -e \
@@ -397,7 +406,7 @@ with open(sys.argv[1], encoding="utf-8") as response:
 answer = data.get("output_text") or data.get("message", {}).get("content", "")
 citations = data.get("context", {}).get("data_points", {}).get("citations", [])
 for reference in re.findall(r"\[([^\]]+)\]", answer):
-    if not any(citation.endswith(reference) for citation in citations):
+    if not any(citation == reference or citation.endswith("/" + reference) for citation in citations):
         continue
     cleaned = re.sub(r"\s*\(.*?\)\s*$", "", reference).strip()
     source = cleaned.split("#", 1)[0]

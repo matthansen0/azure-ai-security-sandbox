@@ -128,7 +128,7 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
                 raise RuntimeError("Citation upload job must contain exactly one citations container")
             container = containers[0]
             env = {item["name"]: item.get("value") for item in container.get("env", [])}
-            for name in ("AZURE_STORAGE_CONTAINER", "AZURE_SEARCH_INDEX"):
+            for name in ("AZURE_STORAGE_BLOB_ENDPOINT", "AZURE_STORAGE_CONTAINER", "AZURE_SEARCH_ENDPOINT", "AZURE_SEARCH_INDEX"):
                 if env.get(name) != os.environ[name]:
                     raise RuntimeError(f"Citation job {name} does not match the deployment output; reprovision first")
             container["image"] = f"{registry_endpoint}/{image}"

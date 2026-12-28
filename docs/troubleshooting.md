@@ -51,7 +51,10 @@ assignments only after verifying the new scoped roles and any other consumers.
 2. After indexing and uploading all current files, the job removes Search
    sections marked as published by the hook for omitted files, even if no
    corresponding blob exists. It then deletes omitted, hook-owned blobs only
-   if their ETags have not changed.
+   if their ETags have not changed and no retained Search section references
+   them by Blob URL or citation filename. On a conflict, review the listed
+   Search sections and correct their references before retrying. The job
+   does not delete those sections or blobs.
    A rename is a new file plus retirement of the previous filename.
 3. Verify Search no longer returns the old file and its content URL no
    longer opens. Run the validator to check that current citations open.

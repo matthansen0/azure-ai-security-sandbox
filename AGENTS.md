@@ -186,7 +186,7 @@ The script tests each lab's core claims and prints `PASS / FAIL / SKIP` for each
 | **Lab 2** | APIM with valid key → 200, APIM without key → 401; agent API registered; developer portal published |
 | **Lab 3** | Managed identity exists on backend + agent apps, correct RBAC roles assigned (OpenAI, Search, Cosmos) |
 | **Lab 4** | Log Analytics workspace + App Insights exist in resource group |
-| **Lab 5** | Defender plans, dedicated sample stores, RAG citations, and a cited PDF opened through Front Door |
+| **Lab 5** | Defender plans, private Blob account settings, dedicated sample stores, RAG citations, and a cited PDF opened through Front Door |
 | **Lab 6** | APIM-backed `/health`, auth, tools, and `/chat`; direct `/health` stays anonymous, while protected endpoints require the gateway credential |
 | **Lab 7** | Defender for AI at Standard tier, AIPromptEvidence extension enabled |
 | **Lab 8** | Explicit Foundry guardrail policy enables blocking for indirect prompt attacks and is bound to the `gpt-4o` deployment |

@@ -2,6 +2,7 @@ import argparse
 import mimetypes
 import os
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from azure.core import MatchConditions
 from azure.core.exceptions import ResourceNotFoundError
@@ -51,20 +52,40 @@ def retire_documents(container: ContainerClient, search: SearchClient, endpoint:
         if not blob.etag:
             raise RuntimeError(f"Cannot safely retire {blob.name}: missing Blob ETag")
 
+    retired_names = {blob.name for blob in retired}
+    blob_host = urlsplit(endpoint).hostname
+    container_prefix = f"/{container.container_name}/"
     sections = search.search(
-        search_text="", filter="storageUrl ne null", select=["id", "sourcefile", "storageUrl"], include_total_count=True,
+        search_text="", select=["id", "sourcefile", "sourcepage", "storageUrl"], include_total_count=True,
     )
     seen: set[str] = set()
     stale: set[str] = set()
+    conflicts: set[str] = set()
     for section in sections:
         key = section["id"]
         seen.add(key)
         filename = section.get("sourcefile")
-        if filename and filename not in current_names and section.get("storageUrl") == published_blob_url(
+        storage_url = section.get("storageUrl") or ""
+        if filename and filename not in current_names and storage_url == published_blob_url(
             endpoint, container.container_name, filename,
         ):
             stale.add(key)
+            continue
+
+        if retired_names:
+            # The RAG app resolves its own citations by source page, not by storageUrl.
+            sourcepage = (section.get("sourcepage") or "").split("#", 1)[0]
+            url = urlsplit(storage_url)
+            path = unquote(url.path)
+            if url.hostname == blob_host and path.startswith(container_prefix):
+                blob_name = path.removeprefix(container_prefix)
+                if blob_name in retired_names:
+                    conflicts.add(f"{key}: {blob_name}")
+            if sourcepage in retired_names:
+                conflicts.add(f"{key}: {sourcepage}")
     verify_section_count("the citation index", seen, sections.get_count())
+    if conflicts:
+        raise RuntimeError(f"Retained Search sections reference blobs selected for retirement: {', '.join(sorted(conflicts))}")
     for batch in delete_batches(stale):
         verify_results("delete", {doc["id"] for doc in batch}, search.delete_documents(batch))
 

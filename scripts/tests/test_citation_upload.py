@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,13 @@ SEARCH_PATH = RUNNER_PATH.with_name("prepdocs-search-only.py")
 search_spec = importlib.util.spec_from_file_location("citation_search", SEARCH_PATH)
 search = importlib.util.module_from_spec(search_spec)
 search_spec.loader.exec_module(search)
+
+CITATION_DESTINATION = {
+    "AZURE_STORAGE_BLOB_ENDPOINT": "https://storage.blob.core.windows.net/",
+    "AZURE_STORAGE_CONTAINER": "sample-citations",
+    "AZURE_SEARCH_ENDPOINT": "https://search.search.windows.net",
+    "AZURE_SEARCH_INDEX": "sample-citations",
+}
 
 
 def test_document_files_skip_hidden_and_checksum_files(tmp_path):
@@ -183,6 +191,35 @@ def test_failed_blob_upload_does_not_start_retirement(tmp_path, uploader_clients
     container.delete_blob.assert_not_called()
 
 
+@pytest.mark.parametrize("reference", [
+    {"sourcefile": "other.pdf", "storageUrl": "https://example.blob.core.windows.net/sample-citations/old%20plan.pdf?versionid=1#page=1"},
+    {"sourcepage": "old plan.pdf#page=2"},
+])
+def test_retirement_preserves_blobs_referenced_by_retained_search_sections(tmp_path, uploader_clients, reference):
+    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+    _, container, search_client = uploader_clients
+    name = "old plan.pdf"
+    container.list_blobs.return_value = [
+        SimpleNamespace(name=name, metadata={"sandbox_citation_publisher": "v1"}, etag="prior-publication"),
+    ]
+    sections = search_client.search.return_value
+    sections.__iter__.return_value = iter([
+        {
+            "id": "published",
+            "sourcefile": name,
+            "storageUrl": upload.published_blob_url("https://example.blob.core.windows.net", "sample-citations", name),
+        },
+        {"id": "retained", **reference},
+    ])
+    sections.get_count.return_value = 2
+
+    with pytest.raises(RuntimeError, match="retained: old plan.pdf"):
+        upload.main(tmp_path)
+
+    search_client.delete_documents.assert_not_called()
+    container.delete_blob.assert_not_called()
+
+
 @pytest.fixture
 def citation_source(tmp_path, monkeypatch):
     source = tmp_path / "upstream" / "data"
@@ -196,8 +233,7 @@ def citation_source(tmp_path, monkeypatch):
         "AZURE_CONTAINER_REGISTRY_ENDPOINT": "registry.example",
         "CITATION_UPLOAD_JOB_NAME": "citation-job",
         "AZURE_STORAGE_ACCOUNT": "storage",
-        "AZURE_STORAGE_CONTAINER": "sample-citations",
-        "AZURE_SEARCH_INDEX": "sample-citations",
+        **CITATION_DESTINATION,
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("PIP_INDEX_URL", raising=False)
@@ -218,16 +254,18 @@ def test_invalid_corpus_does_not_start_ingestion(citation_source, monkeypatch, i
     run.assert_not_called()
 
 
-@pytest.mark.parametrize(("status_reads", "error", "terminal", "expected_steps"), [
-    (["Failed"], "destination check failed: execution-1", True, ["preflight"]),
-    (["Succeeded"], "non-zero exit status", True, ["preflight", "index"]),
-    (["Succeeded", "Unknown", "Failed"], "upload failed: execution-2", True, ["preflight", "index", "upload"]),
-    (["Running after retry", "Succeeded", "Succeeded"], None, True, ["preflight", "index", "upload"]),
-    (["Succeeded", "error", "error", "Unknown", "timeout", "Succeeded"], None, True, ["preflight", "index", "upload"]),
-    (["Succeeded", "error", "error", "error"], "after 3 attempts: execution-2", False, ["preflight", "index", "upload"]),
+@pytest.mark.parametrize(("status_reads", "error", "terminal", "expected_steps", "mismatch"), [
+    (["Failed"], "destination check failed: execution-1", True, ["preflight"], None),
+    (["Succeeded"], "non-zero exit status", True, ["preflight", "index"], None),
+    (["Succeeded", "Unknown", "Failed"], "upload failed: execution-2", True, ["preflight", "index", "upload"], None),
+    (["Running after retry", "Succeeded", "Succeeded"], None, True, ["preflight", "index", "upload"], None),
+    (["Succeeded", "error", "error", "Unknown", "timeout", "Succeeded"], None, True, ["preflight", "index", "upload"], None),
+    (["Succeeded", "error", "error", "error"], "after 3 attempts: execution-2", False, ["preflight", "index", "upload"], None),
+    ([], "AZURE_STORAGE_BLOB_ENDPOINT does not match", True, [], "AZURE_STORAGE_BLOB_ENDPOINT"),
+    ([], "AZURE_SEARCH_ENDPOINT does not match", True, [], "AZURE_SEARCH_ENDPOINT"),
 ])
 def test_publication_checks_destinations_before_indexing(citation_source, monkeypatch, status_reads, error,
-                                                        terminal, expected_steps):
+                                                        terminal, expected_steps, mismatch):
     (citation_source / "policy.pdf.md5").write_text("source checksum")
     (citation_source / ".local-notes").write_text("not for publication")
     statuses = iter(status_reads)
@@ -240,9 +278,10 @@ def test_publication_checks_destinations_before_indexing(citation_source, monkey
     fail_ingestion = expected_steps == ["preflight", "index"]
     job_env = [
         {"name": "AZURE_CLIENT_ID", "value": "identity"},
-        {"name": "AZURE_STORAGE_CONTAINER", "value": "sample-citations"},
-        {"name": "AZURE_SEARCH_INDEX", "value": "sample-citations"},
+        *({"name": name, "value": value} for name, value in CITATION_DESTINATION.items()),
     ]
+    if mismatch:
+        monkeypatch.setenv(mismatch, "https://wrong.example")
 
     def run(command, **kwargs):
         nonlocal built_image, executions, elapsed
@@ -331,7 +370,7 @@ def test_ambiguous_job_start_retains_lease(citation_source, monkeypatch):
         return json.dumps({"timeout": 1800, "retries": 2, "template": {"containers": [{
             "name": "citations",
             "image": "placeholder",
-            "env": [{"name": name, "value": "sample-citations"} for name in ("AZURE_STORAGE_CONTAINER", "AZURE_SEARCH_INDEX")],
+            "env": [{"name": name, "value": value} for name, value in CITATION_DESTINATION.items()],
         }]}})
 
     monkeypatch.setattr(runner.PublicationLease, "request", request)
@@ -507,7 +546,7 @@ esac
 """
     )
     az.chmod(0o700)
-    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     monkeypatch.setenv("AZURE_ENV_NAME", "test")
     monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", "sandbox")
     monkeypatch.setenv("GROUP_EXISTS", group_exists)
