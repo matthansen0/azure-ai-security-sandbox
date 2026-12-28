@@ -27,6 +27,7 @@ param searchServiceName string
 param searchIndexName string
 param storageAccountName string
 param storageBlobEndpoint string
+param storageContainer string
 param cosmosDbEndpoint string
 param cosmosDbDatabaseName string
 param cosmosDbContainerName string
@@ -54,7 +55,6 @@ var apimOpenAiBaseUrlV1 = useApimGateway ? '${apimOpenAiEndpoint}/v1' : ''
 var openAiKey = useApimGateway ? '' : listKeys(resourceId('Microsoft.CognitiveServices/accounts', openAiAccountName), '2024-04-01-preview').key1
 var searchAdminKey = listAdminKeys(resourceId('Microsoft.Search/searchServices', searchServiceName), '2024-03-01-preview').primaryKey
 var resolvedSearchIndexName = !empty(trim(searchIndexName)) ? searchIndexName : 'gptkbindex'
-var storageContainer = 'documents'
 
 // Container image - use placeholder during initial provision, real image after azd deploy
 var containerImage = !empty(imageName) ? imageName : 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'

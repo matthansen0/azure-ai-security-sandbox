@@ -103,6 +103,14 @@ resource documentsContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
   }
 }
 
+resource sampleCitations 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: 'sample-citations'
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
 // Diagnostic settings for monitoring
 resource storageDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
   name: 'storage-diagnostics'
@@ -158,4 +166,4 @@ resource blobDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previ
 output storageAccountId string = storageAccount.id
 output storageAccountName string = storageAccount.name
 output blobEndpoint string = storageAccount.properties.primaryEndpoints.blob
-output documentsContainerName string = documentsContainer.name
+output sampleContainerName string = sampleCitations.name

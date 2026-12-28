@@ -33,12 +33,12 @@ def az_output(subscription: str, arguments: list[str], *, timeout: float | None 
 
 
 class PublicationLease:
-    def __init__(self, subscription: str, resource_group: str, storage: str):
+    def __init__(self, subscription: str, resource_group: str, storage: str, container: str):
         self.subscription = subscription
         self.uri = (
             f"https://management.azure.com/subscriptions/{subscription}/resourceGroups/{resource_group}"
             f"/providers/Microsoft.Storage/storageAccounts/{storage}/blobServices/default"
-            "/containers/documents/lease?api-version=2023-05-01"
+            f"/containers/{container}/lease?api-version=2023-05-01"
         )
         self.lease_id = str(uuid.uuid4())
         self.safe_to_release = True
@@ -72,6 +72,7 @@ def main() -> None:
     registry_endpoint = os.environ["AZURE_CONTAINER_REGISTRY_ENDPOINT"]
     job = os.environ["CITATION_UPLOAD_JOB_NAME"]
     storage = os.environ["AZURE_STORAGE_ACCOUNT"]
+    container = os.environ["AZURE_STORAGE_CONTAINER"]
     source = ROOT / "upstream" / "data"
     files = document_files(source)
 
@@ -84,7 +85,7 @@ def main() -> None:
             raise ValueError("PIP_INDEX_URL must be an HTTPS URL without credentials, a query, or a fragment")
         build_args.extend(["--build-arg", f"PIP_INDEX_URL={index_url}"])
 
-    with PublicationLease(subscription, resource_group, storage) as lease:
+    with PublicationLease(subscription, resource_group, storage, container) as lease:
         publish(subscription, resource_group, registry, registry_endpoint, job, source, files, image, build_args, lease)
 
 
@@ -109,32 +110,45 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
 
         print(f"Built {registry_endpoint}/{image}; preserve it until the job is terminal.", flush=True)
         try:
-            template = json.loads(az_output(subscription, [
+            job_settings = json.loads(az_output(subscription, [
                 "containerapp", "job", "show", "--resource-group", resource_group,
-                "--name", job, "--query", "properties.template", "-o", "json",
+                "--name", job, "--query",
+                "properties.{template:template, timeout:configuration.replicaTimeout, retries:configuration.replicaRetryLimit}",
+                "-o", "json",
             ]))
+            timeout = job_settings["timeout"]
+            retries = job_settings["retries"]
+            if not isinstance(timeout, int) or timeout <= 0 or not isinstance(retries, int) or retries < 0:
+                raise RuntimeError("Citation job returned invalid replica timeout or retry settings")
+            # Budget for container startup, retry backoff, and terminal status reporting.
+            execution_timeout = (timeout + 300) * (1 + retries)
+            template = job_settings["template"]
             containers = [container for container in template["containers"] if container["name"] == "citations"]
             if len(containers) != 1:
                 raise RuntimeError("Citation upload job must contain exactly one citations container")
             container = containers[0]
+            env = {item["name"]: item.get("value") for item in container.get("env", [])}
+            for name in ("AZURE_STORAGE_CONTAINER", "AZURE_SEARCH_INDEX"):
+                if env.get(name) != os.environ[name]:
+                    raise RuntimeError(f"Citation job {name} does not match the deployment output; reprovision first")
             container["image"] = f"{registry_endpoint}/{image}"
             container["command"] = ["python", "/app/upload.py"]
             template_path = context / "execution.json"
 
             container["args"] = ["/documents", "--check"]
             template_path.write_text(json.dumps(template), encoding="utf-8")
-            run_job(subscription, resource_group, job, template_path, lease, "destination check")
+            run_job(subscription, resource_group, job, template_path, lease, "destination check", execution_timeout)
 
             print("Indexing the staged citation documents...", flush=True)
             subprocess.run(
                 [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "prepdocs-search-only.py"),
-                 f"{staged_documents}/*", "--verbose"],
+                 str(staged_documents), "--verbose"],
                 check=True,
             )
 
             container["args"] = ["/documents"]
             template_path.write_text(json.dumps(template), encoding="utf-8")
-            run_job(subscription, resource_group, job, template_path, lease, "upload")
+            run_job(subscription, resource_group, job, template_path, lease, "upload", execution_timeout)
         finally:
             if lease.safe_to_release:
                 az_output(subscription, [
@@ -143,7 +157,7 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
 
 
 def run_job(subscription: str, resource_group: str, job: str, template_path: Path,
-            lease: PublicationLease, phase: str) -> None:
+            lease: PublicationLease, phase: str, execution_timeout: int) -> None:
     lease.safe_to_release = False
     execution = az_output(subscription, [
         "containerapp", "job", "start", "--resource-group", resource_group,
@@ -153,7 +167,7 @@ def run_job(subscription: str, resource_group: str, job: str, template_path: Pat
         raise RuntimeError(f"Citation {phase} job did not return an execution name")
     print(f"Citation {phase} started: {execution}", flush=True)
 
-    deadline = time.monotonic() + 2100
+    deadline = time.monotonic() + execution_timeout
     read_failures = 0
     while (remaining := deadline - time.monotonic()) > 0:
         try:

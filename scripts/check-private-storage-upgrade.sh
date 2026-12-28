@@ -17,7 +17,7 @@ target=$(printf '%s' "$parameters" | jq -er '.parametersJson | fromjson | .param
 expected=$(printf '%s' "$parameters" | jq -er '.parametersJson | fromjson | .parameters.subnet.value | select(length > 0)')
 existing=$(az containerapp env list --resource-group "$group" --subscription "$subscription" \
   --query "[?name == '$target'].{subnet:properties.vnetConfiguration.infrastructureSubnetId} | [0]" -o json)
-actual=$(printf '%s' "$existing" | jq -er 'if . == null then "" else (.subnet | if . == null or . == "" then "no-vnet" else . end) end')
+actual=$(printf '%s' "${existing:-null}" | jq -er 'if . == null then "" else (.subnet | if . == null or . == "" then "no-vnet" else . end) end')
 
 if [ -n "$actual" ] && [ "$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')" ]; then
   printf 'Cannot provision private Blob Storage in %s: %s uses %s; expected %s.\n' \

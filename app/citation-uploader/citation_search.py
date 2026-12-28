@@ -19,14 +19,8 @@ def adoption_url(published_url: str) -> str:
     return published_url.removesuffix(PUBLISHED_FRAGMENT) + ADOPTION_FRAGMENT
 
 
-def section_filter(filename: str, published_url: str | None = None) -> str:
-    def literal(value: str) -> str:
-        return "'" + value.replace("'", "''") + "'"
-
-    by_filename = f"sourcefile eq {literal(filename)}"
-    if published_url is None:
-        return by_filename
-    return f"{by_filename} and storageUrl eq {literal(published_url)}"
+def section_filter(filename: str) -> str:
+    return "sourcefile eq '" + filename.replace("'", "''") + "'"
 
 
 def verify_section_count(filename: str, ids: set[str], expected: int | None) -> None:

@@ -24,8 +24,24 @@ After deployment, run `bash scripts/validate.sh` for end-to-end lab validation,
 including opening a PDF cited in the answer. The postprovision hook stages
 the sample files and runs a read-only destination check from the Container Apps
 VNet. Only after that check succeeds does it index the files in Search and run
-the same image to publish them to private Blob Storage. Rerun
+the same image to publish them to private Blob Storage. Every staged file
+must have acknowledged Search sections before upload starts. Rerun
 `azd hooks run postprovision` after fixing a failed check, ingestion, or upload.
+
+### Upgrade the public sample stores
+
+On an existing VNet-integrated environment, run `azd provision -e <environment>`
+to configure the dedicated `sample-citations` Blob container and Search index,
+then `azd deploy -e <environment>` to restore the application images. The hook
+rebuilds the sample corpus from the checkout. It neither imports nor deletes
+anything from the old `documents` container or index. Keep manual files in
+`documents` or another private store, never in `sample-citations`: the RAG app
+serves sample files anonymously, even if they aren't indexed.
+
+Incremental provisioning does not remove older RBAC assignments. If upgrading,
+review the old account-scoped Blob role for the RAG and citation publisher
+identities and the old `documents` index role for the publisher. Remove obsolete
+assignments only after verifying the new scoped roles and any other consumers.
 
 ### Refresh or retire a citation document
 
@@ -33,18 +49,17 @@ the same image to publish them to private Blob Storage. Rerun
    The corpus must still contain at least one file. `azd deploy` does not
    index, upload, or retire documents.
 2. After indexing and uploading all current files, the job removes Search
-   sections marked as published by the hook for each omitted, hook-owned
-   blob. It then deletes that blob only if its ETag has not changed.
+   sections marked as published by the hook for omitted files, even if no
+   corresponding blob exists. It then deletes omitted, hook-owned blobs only
+   if their ETags have not changed.
    A rename is a new file plus retirement of the previous filename.
 3. Verify Search no longer returns the old file and its content URL no
    longer opens. Run the validator to check that current citations open.
 
-On an existing VNet-integrated environment, provision the updated citation
-job and its Search role before running the new hook. Files already missing
-from the checkout cannot be adopted. If you need to retire those legacy
-samples, verify their ownership, then remove only their exact Search keys
-and blob using private network access. Untracked files outside the corpus
-are left alone.
+Files already missing from the checkout cannot be adopted. If you need to
+retire those legacy samples, verify their ownership, then remove only their
+exact Search keys and blob using private network access. Untracked files
+outside the corpus are left alone.
 
 Search and Blob updates are not atomic. Avoid serving traffic or writing
 documents manually during publication. If upload or retirement fails, keep
@@ -58,8 +73,8 @@ to find the conflicting filenames in the job's console logs. The failed
 check does not change Search or Blob. For each untracked collision:
 
 1. From a workstation with private Blob access, sign in with a Microsoft
-   Entra identity that can edit metadata on the `documents` container.
-2. Confirm the exact blob is a legacy sandbox sample that you want the hook
+   Entra identity that can edit metadata on the `sample-citations` container.
+2. Confirm the exact blob is a public sandbox sample that you want the hook
    to manage. Otherwise preserve it under a different name, or choose a
    different corpus filename. Do not adopt an unrelated file.
 3. In the Azure portal, open that blob's **Metadata** and add
@@ -87,7 +102,7 @@ under a different key or change the corpus filename; do not adopt it.
 For verified legacy samples, use Search Explorer to list the exact section
 IDs, `sourcefile`, and `storageUrl`. Confirm which sections belong to the
 sample and which should stay untouched. With a principal that can write to
-the `documents` index, send a [Search document merge](https://learn.microsoft.com/azure/search/search-howto-reindex#update-content)
+the `sample-citations` index, send a [Search document merge](https://learn.microsoft.com/azure/search/search-howto-reindex#update-content)
 for each verified key, setting `storageUrl` to the exact URL shown in the
 hook error, including `#sandbox-citations-adopt-v1`. For example:
 
@@ -97,7 +112,7 @@ hook error, including `#sandbox-citations-adopt-v1`. For example:
     {
       "@search.action": "merge",
       "id": "<verified-section-id>",
-      "storageUrl": "https://<account>.blob.core.windows.net/documents/<encoded-filename>#sandbox-citations-adopt-v1"
+      "storageUrl": "https://<account>.blob.core.windows.net/sample-citations/<encoded-filename>#sandbox-citations-adopt-v1"
     }
   ]
 }
@@ -122,7 +137,7 @@ interrupted or the execution status cannot be confirmed, confirm no running
 execution references the logged image before deleting that manifest from
 the registry. Do not retag these transient images or delete the repository.
 
-The hook acquires an infinite lease on the `documents` container through the
+The hook acquires an infinite lease on the `sample-citations` container through the
 Storage management API before checking destinations and holds it until all
 started job executions have confirmed terminal states. This serializes
 cooperating hook runs on different machines; manual writes and older hooks do
@@ -138,8 +153,9 @@ Then break the lease for the exact target environment:
 SUBSCRIPTION="$(azd env get-value AZURE_SUBSCRIPTION_ID)"
 GROUP="$(azd env get-value RESOURCE_GROUP_NAME)"
 STORAGE="$(azd env get-value AZURE_STORAGE_ACCOUNT)"
+CONTAINER="$(azd env get-value AZURE_STORAGE_CONTAINER)"
 az rest --subscription "$SUBSCRIPTION" --method post \
-  --uri "https://management.azure.com/subscriptions/$SUBSCRIPTION/resourceGroups/$GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE/blobServices/default/containers/documents/lease?api-version=2023-05-01" \
+  --uri "https://management.azure.com/subscriptions/$SUBSCRIPTION/resourceGroups/$GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE/blobServices/default/containers/$CONTAINER/lease?api-version=2023-05-01" \
   --body '{"action":"Break","breakPeriod":0}'
 ```
 

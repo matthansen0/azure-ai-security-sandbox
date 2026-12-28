@@ -17,13 +17,13 @@
         "id": "retrieval-state",
         "label": "Retrieval and state",
         "focus": ["rag_app", "apim", "openai", "ai_search", "blob_storage", "cosmos_db"],
-        "note": "AI Search returns cited chunks. The RAG app opens cited PDFs over the Blob private endpoint; the browser never connects to Blob Storage."
+        "note": "The anonymous app reads public samples from the dedicated index and container. It reads Blob Storage over the private endpoint."
       },
       {
         "id": "citation-publication",
         "label": "Publish and retire citations",
         "focus": ["citation_job", "ai_search", "blob_storage"],
-        "note": "azd checks private Blob destinations, indexes Search, then uploads the staged files. The VNet job retires only previously published files."
+        "note": "azd checks Blob destinations and confirms sections for every staged file before upload. The job retires owned sections even without a blob."
       },
       {
         "id": "agent-path",
@@ -125,7 +125,7 @@
       "id": "ai_search",
       "type": "database",
       "label": "Azure AI Search",
-      "sublabel": "hybrid + vector index",
+      "sublabel": "sample-citations index",
       "tag": "KNOWLEDGE",
       "pos": [680, 590],
       "size": [175, 70]
@@ -134,7 +134,7 @@
       "id": "blob_storage",
       "type": "database",
       "label": "Azure Blob Storage",
-      "sublabel": "private endpoint + DNS",
+      "sublabel": "sample-citations container",
       "tag": "DATA",
       "pos": [920, 590],
       "size": [175, 70]
@@ -321,7 +321,7 @@
       "items": [
         "Front Door WAF inspects public HTTPS; Detection is the sandbox default",
         "The RAG app sends embedding and completion calls through APIM",
-        "AI Search returns cited chunks; the RAG app opens PDFs from private Blob Storage"
+        "The anonymous app reads only public samples from the dedicated index and container"
       ]
     },
     {

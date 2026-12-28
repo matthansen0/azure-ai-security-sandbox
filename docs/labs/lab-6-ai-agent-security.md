@@ -111,7 +111,7 @@ The agent runs in a **separate Container App** with its own managed identity.
    |---|---|---|
   | OpenAI | `Cognitive Services OpenAI User` | **No direct role** (routes through APIM) |
    | Search | `Search Index Data Contributor` | `Search Index Data Reader` (read-only!) |
-   | Storage | `Storage Blob Data Contributor` | `Storage Blob Data Contributor` |
+   | Storage | `Storage Blob Data Reader` on `sample-citations` | `Storage Blob Data Contributor` |
    | Cosmos DB | SQL Data Contributor | **No access** |
    | ACR | `AcrPull` | `AcrPull` |
 

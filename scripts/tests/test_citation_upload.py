@@ -51,9 +51,9 @@ def test_empty_directory_is_rejected(tmp_path):
 def uploader_clients(monkeypatch):
     monkeypatch.setenv("AZURE_CLIENT_ID", "identity-client-id")
     monkeypatch.setenv("AZURE_STORAGE_BLOB_ENDPOINT", "https://example.blob.core.windows.net")
-    monkeypatch.setenv("AZURE_STORAGE_CONTAINER", "documents")
+    monkeypatch.setenv("AZURE_STORAGE_CONTAINER", "sample-citations")
     monkeypatch.setenv("AZURE_SEARCH_ENDPOINT", "https://example.search.windows.net")
-    monkeypatch.setenv("AZURE_SEARCH_INDEX", "documents")
+    monkeypatch.setenv("AZURE_SEARCH_INDEX", "sample-citations")
     credential = MagicMock()
     service = MagicMock()
     search = MagicMock()
@@ -61,11 +61,13 @@ def uploader_clients(monkeypatch):
     monkeypatch.setattr(upload, "BlobServiceClient", service)
     monkeypatch.setattr(upload, "SearchClient", search)
     container = service.return_value.__enter__.return_value.get_container_client.return_value
-    container.container_name = "documents"
+    container.container_name = "sample-citations"
     missing = upload.ResourceNotFoundError("missing blob")
     missing.error_code = "BlobNotFound"
     container.get_blob_client.return_value.get_blob_properties.side_effect = missing
-    return credential, container, search.return_value.__enter__.return_value
+    search_client = search.return_value.__enter__.return_value
+    search_client.search.return_value.get_count.return_value = 0
+    return credential, container, search_client
 
 
 def test_upload_uses_managed_identity_and_document_container(tmp_path, uploader_clients):
@@ -132,14 +134,27 @@ def test_retirement_only_targets_owned_files_after_publication(tmp_path, uploade
         SimpleNamespace(name=retired, metadata=owner, etag="prior-publication"),
     ]
     sections = MagicMock()
-    sections.__iter__.return_value = iter([{"id": "published-section"}])
-    sections.get_count.return_value = 1
+    def section(key, filename, container_name="sample-citations"):
+        return {
+            "id": key,
+            "sourcefile": filename,
+            "storageUrl": upload.published_blob_url("https://example.blob.core.windows.net", container_name, filename),
+        }
+
+    sections.__iter__.return_value = iter([
+        section("published-section", retired),
+        section("orphaned-section", "interrupted.pdf"),
+        section("still-current", "policy.pdf"),
+        section("other-container", retired, "documents"),
+    ])
+    sections.get_count.return_value = 4
     search_client.search.return_value = sections
 
     def delete_sections(batch):
         container.upload_blob.assert_called_once()
         container.delete_blob.assert_not_called()
-        return [SimpleNamespace(key="published-section", succeeded=search_write_succeeds, error_message="write failed")]
+        return [SimpleNamespace(key=doc["id"], succeeded=search_write_succeeds, error_message="write failed")
+                for doc in batch]
 
     search_client.delete_documents.side_effect = delete_sections
     if search_write_succeeds:
@@ -152,11 +167,7 @@ def test_retirement_only_targets_owned_files_after_publication(tmp_path, uploade
             upload.main(tmp_path)
         container.delete_blob.assert_not_called()
     search_client.search.assert_called_once()
-    assert search_client.search.call_args.kwargs["filter"] == (
-        "sourcefile eq 'Old''s Plan.pdf' and storageUrl eq "
-        "'https://example.blob.core.windows.net/documents/Old%27s%20Plan.pdf#sandbox-citations-v1'"
-    )
-    search_client.delete_documents.assert_called_once_with([{"id": "published-section"}])
+    search_client.delete_documents.assert_called_once_with([{"id": "orphaned-section"}, {"id": "published-section"}])
 
 
 def test_failed_blob_upload_does_not_start_retirement(tmp_path, uploader_clients):
@@ -185,6 +196,8 @@ def citation_source(tmp_path, monkeypatch):
         "AZURE_CONTAINER_REGISTRY_ENDPOINT": "registry.example",
         "CITATION_UPLOAD_JOB_NAME": "citation-job",
         "AZURE_STORAGE_ACCOUNT": "storage",
+        "AZURE_STORAGE_CONTAINER": "sample-citations",
+        "AZURE_SEARCH_INDEX": "sample-citations",
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("PIP_INDEX_URL", raising=False)
@@ -209,6 +222,7 @@ def test_invalid_corpus_does_not_start_ingestion(citation_source, monkeypatch, i
     (["Failed"], "destination check failed: execution-1", True, ["preflight"]),
     (["Succeeded"], "non-zero exit status", True, ["preflight", "index"]),
     (["Succeeded", "Unknown", "Failed"], "upload failed: execution-2", True, ["preflight", "index", "upload"]),
+    (["Running after retry", "Succeeded", "Succeeded"], None, True, ["preflight", "index", "upload"]),
     (["Succeeded", "error", "error", "Unknown", "timeout", "Succeeded"], None, True, ["preflight", "index", "upload"]),
     (["Succeeded", "error", "error", "error"], "after 3 attempts: execution-2", False, ["preflight", "index", "upload"]),
 ])
@@ -222,13 +236,19 @@ def test_publication_checks_destinations_before_indexing(citation_source, monkey
     lease_actions = []
     steps = []
     executions = 0
+    elapsed = 0
     fail_ingestion = expected_steps == ["preflight", "index"]
+    job_env = [
+        {"name": "AZURE_CLIENT_ID", "value": "identity"},
+        {"name": "AZURE_STORAGE_CONTAINER", "value": "sample-citations"},
+        {"name": "AZURE_SEARCH_INDEX", "value": "sample-citations"},
+    ]
 
     def run(command, **kwargs):
-        nonlocal built_image, executions
+        nonlocal built_image, executions, elapsed
         if command[0].endswith("/.venv/bin/python"):
             steps.append("index")
-            staged = Path(command[-2]).parent
+            staged = Path(command[-2])
             assert [path.name for path in staged.iterdir()] == ["policy.pdf"]
             if fail_ingestion:
                 raise subprocess.CalledProcessError(1, command)
@@ -236,6 +256,7 @@ def test_publication_checks_destinations_before_indexing(citation_source, monkey
         assert command[0] == "az"
         assert command[command.index("--subscription") + 1] == "deployment-subscription"
         if "rest" in command:
+            assert "/containers/sample-citations/lease?" in command[command.index("--uri") + 1]
             body = json.loads(command[command.index("--body") + 1])
             lease_actions.append(body["action"])
             if body["action"] == "Acquire":
@@ -248,7 +269,7 @@ def test_publication_checks_destinations_before_indexing(citation_source, monkey
             assert (staged / "policy.pdf").read_bytes() == b"%PDF"
         if "start" in command:
             template = json.loads(Path(command[command.index("--yaml") + 1]).read_text())
-            assert template["containers"][0]["env"] == [{"name": "AZURE_CLIENT_ID", "value": "identity"}]
+            assert template["containers"][0]["env"] == job_env
             assert template["containers"][0]["image"].startswith("registry.example/citation-uploader:")
             assert template["containers"][0]["command"] == ["python", "/app/upload.py"]
             executions += 1
@@ -260,10 +281,10 @@ def test_publication_checks_destinations_before_indexing(citation_source, monkey
                 steps.append("upload")
             return subprocess.CompletedProcess(command, 0, f"execution-{executions}\n", "")
         if "show" in command and "execution" not in command:
-            template = {"containers": [{"name": "citations", "image": "placeholder", "env": [
-                {"name": "AZURE_CLIENT_ID", "value": "identity"}
-            ]}]}
-            return subprocess.CompletedProcess(command, 0, json.dumps(template), "")
+            settings = {"timeout": 1800, "retries": 2, "template": {
+                "containers": [{"name": "citations", "image": "placeholder", "env": job_env}],
+            }}
+            return subprocess.CompletedProcess(command, 0, json.dumps(settings), "")
         if "show" in command:
             assert not deleted_images
             assert lease_actions == ["Acquire"]
@@ -272,12 +293,16 @@ def test_publication_checks_destinations_before_indexing(citation_source, monkey
                 return subprocess.CompletedProcess(command, 1, "", "temporary service error")
             if status == "timeout":
                 raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            if status == "Running after retry":
+                elapsed += 2200
+                status = "Running"
             return subprocess.CompletedProcess(command, 0, f"{status}\n", "")
         if "delete" in command:
             deleted_images.append(command[command.index("--image") + 1])
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(runner.subprocess, "run", run)
+    monkeypatch.setattr(runner.time, "monotonic", lambda: elapsed)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     if fail_ingestion:
         with pytest.raises(subprocess.CalledProcessError, match=error):
@@ -303,7 +328,11 @@ def test_ambiguous_job_start_retains_lease(citation_source, monkeypatch):
     def az_output(subscription, arguments):
         if "start" in arguments:
             raise RuntimeError("job start outcome unknown")
-        return json.dumps({"containers": [{"name": "citations", "image": "placeholder"}]})
+        return json.dumps({"timeout": 1800, "retries": 2, "template": {"containers": [{
+            "name": "citations",
+            "image": "placeholder",
+            "env": [{"name": name, "value": "sample-citations"} for name in ("AZURE_STORAGE_CONTAINER", "AZURE_SEARCH_INDEX")],
+        }]}})
 
     monkeypatch.setattr(runner.PublicationLease, "request", request)
     monkeypatch.setattr(runner, "az_output", az_output)
@@ -322,7 +351,7 @@ def test_lease_is_retained_when_job_start_is_ambiguous(monkeypatch):
 
     monkeypatch.setattr(runner.PublicationLease, "request", request)
     with pytest.raises(RuntimeError, match="unknown outcome"):
-        with runner.PublicationLease("subscription", "group", "storage") as lease:
+        with runner.PublicationLease("subscription", "group", "storage", "sample-citations") as lease:
             lease.safe_to_release = False
             raise RuntimeError("unknown outcome")
     assert actions == ["Acquire"]
@@ -337,7 +366,7 @@ def test_lease_is_released_when_no_job_can_be_running(monkeypatch):
 
     monkeypatch.setattr(runner.PublicationLease, "request", request)
     with pytest.raises(RuntimeError, match="index failed"):
-        with runner.PublicationLease("subscription", "group", "storage"):
+        with runner.PublicationLease("subscription", "group", "storage", "sample-citations"):
             raise RuntimeError("index failed")
     assert actions == ["Acquire", "Release"]
 
@@ -449,6 +478,7 @@ async def test_search_refresh_enumerates_and_deletes_more_than_one_batch():
 @pytest.mark.parametrize(("group_exists", "actual", "exit_code"), [
     ("false", None, 0),
     ("true", None, 0),
+    ("true", "", 0),
     ("true", {"subnet": None}, 1),
     ("true", {"subnet": ""}, 1),
     ("true", {"subnet": "/subscriptions/SANDBOX/resourceGroups/RG-TEST/providers/Microsoft.Network/virtualNetworks/VNET-TARGET/subnets/CONTAINER-APPS"}, 0),
@@ -470,7 +500,7 @@ case "$*" in
     ;;
   "containerapp env list --resource-group rg-test --subscription sandbox --query [?name == 'cae-target'].{subnet:properties.vnetConfiguration.infrastructureSubnetId} | [0] -o json")
     [ "$GROUP_EXISTS" = true ] || exit 3
-    printf '%s\\n' "$ACTUAL"
+    printf '%s' "$ACTUAL"
     ;;
   *) exit 3 ;;
 esac
@@ -485,7 +515,7 @@ esac
     monkeypatch.setenv("PARAMETERS", json.dumps({"parametersJson": json.dumps({
         "parameters": {"environment": {"value": "cae-target"}, "subnet": {"value": subnet}},
     })}))
-    monkeypatch.setenv("ACTUAL", json.dumps(actual))
+    monkeypatch.setenv("ACTUAL", "" if actual == "" else json.dumps(actual))
     result = subprocess.run(["sh", str(RUNNER_PATH.with_name("check-private-storage-upgrade.sh"))],
                             capture_output=True, text=True)
     assert result.returncode == exit_code

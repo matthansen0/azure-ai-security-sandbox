@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 
+import argparse
 import asyncio
 import os
 import runpy
 import sys
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
+from glob import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +21,7 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app" / "citation-uploader"))
 
+from citation_documents import document_files
 from citation_search import (
     adoption_url,
     delete_batches,
@@ -76,7 +79,9 @@ async def refresh_document(
         verify_results("delete", {doc["id"] for doc in batch}, await client.delete_documents(batch))
 
 
-def main() -> None:
+def main(root: Path, *, verbose: bool = False) -> None:
+    expected = {path.name for path in document_files(root)}
+    refreshed: set[str] = set()
     upstream = ROOT / "upstream" / "app" / "backend"
     sys.path.insert(0, str(upstream))
 
@@ -105,6 +110,8 @@ def main() -> None:
 
     async def replace_indexed_sections(self: SearchManager, sections: list[Section], url: str | None = None) -> None:
         filename = sections[0].content.filename()
+        if filename not in expected:
+            raise RuntimeError(f"Search returned an unexpected staged file: {filename}")
         url = published_blob_url(
             os.environ["AZURE_STORAGE_BLOB_ENDPOINT"], os.environ["AZURE_STORAGE_CONTAINER"], filename,
         )
@@ -120,13 +127,25 @@ def main() -> None:
 
         async with self.search_info.create_search_client() as client:
             await refresh_document(client, filename, url, write_replacement)
+        refreshed.add(filename)
 
     strategy.SearchClient = VerifiedSearchClient
     BlobManager.upload_blob = skip_document_upload
     BlobManager.upload_document_image = skip_image_upload
     SearchManager.update_content = replace_indexed_sections
-    runpy.run_path(str(upstream / "prepdocs.py"), run_name="__main__")
+    original_args = sys.argv[1:]
+    try:
+        sys.argv[1:] = [escape(str(root)), *(["--verbose"] if verbose else [])]
+        runpy.run_path(str(upstream / "prepdocs.py"), run_name="__main__")
+    finally:
+        sys.argv[1:] = original_args
+    if missing := expected - refreshed:
+        raise RuntimeError(f"Search did not confirm sections for staged files: {', '.join(sorted(missing))}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--verbose", action="store_true")
+    options = parser.parse_args()
+    main(options.root, verbose=options.verbose)

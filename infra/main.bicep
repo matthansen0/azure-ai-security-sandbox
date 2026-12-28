@@ -42,6 +42,7 @@ func sandboxResourceToken(subscriptionResourceId string, environmentName string,
 func sandboxVnetName(token string) string => 'vnet-${token}'
 
 var resourceToken = sandboxResourceToken(subscription().id, environmentName, location)
+var sampleSearchIndexName = 'sample-citations'
 @export()
 var abbrs = loadJsonContent('abbreviations.json')
 
@@ -180,9 +181,10 @@ module containerApps 'modules/container-apps.bicep' = {
     openAiAccountName: aiServices.outputs.openAiAccountName
     searchEndpoint: aiServices.outputs.searchEndpoint
     searchServiceName: aiServices.outputs.searchServiceName
-    searchIndexName: 'documents'
+    searchIndexName: sampleSearchIndexName
     storageAccountName: storage.outputs.storageAccountName
     storageBlobEndpoint: storage.outputs.blobEndpoint
+    storageContainer: storage.outputs.sampleContainerName
     cosmosDbEndpoint: cosmosDb.outputs.cosmosDbEndpoint
     cosmosDbDatabaseName: cosmosDb.outputs.databaseName
     cosmosDbContainerName: cosmosDb.outputs.containerName
@@ -202,6 +204,7 @@ module containerAppRoleAssignments 'modules/role-assignments.bicep' = {
     openAiAccountName: aiServices.outputs.openAiAccountName
     searchServiceName: aiServices.outputs.searchServiceName
     storageAccountName: storage.outputs.storageAccountName
+    sampleContainerName: storage.outputs.sampleContainerName
     cosmosDbAccountName: cosmosDb.outputs.cosmosDbAccountName
   }
 }
@@ -217,10 +220,10 @@ module citationUploadJob 'modules/citation-upload-job.bicep' = {
     containerRegistryName: containerRegistry.outputs.name
     containerRegistryLoginServer: containerRegistry.outputs.loginServer
     storageAccountName: storage.outputs.storageAccountName
-    documentsContainerName: storage.outputs.documentsContainerName
+    sampleContainerName: storage.outputs.sampleContainerName
     searchServiceName: aiServices.outputs.searchServiceName
     searchEndpoint: aiServices.outputs.searchEndpoint
-    searchIndexName: 'documents'
+    searchIndexName: sampleSearchIndexName
   }
 }
 
@@ -359,10 +362,12 @@ output AZURE_OPENAI_CHAT_DEPLOYMENT string = aiServices.outputs.chatDeploymentNa
 output AZURE_OPENAI_EMBEDDING_DEPLOYMENT string = aiServices.outputs.embeddingDeploymentName
 output AZURE_SEARCH_ENDPOINT string = aiServices.outputs.searchEndpoint
 output AZURE_SEARCH_SERVICE string = aiServices.outputs.searchServiceName
+output AZURE_SEARCH_INDEX string = sampleSearchIndexName
 
 // Storage outputs
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.storageAccountName
 output AZURE_STORAGE_BLOB_ENDPOINT string = storage.outputs.blobEndpoint
+output AZURE_STORAGE_CONTAINER string = storage.outputs.sampleContainerName
 output CITATION_UPLOAD_JOB_NAME string = citationUploadJob.outputs.jobName
 
 // Cosmos DB outputs

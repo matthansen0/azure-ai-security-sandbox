@@ -9,7 +9,7 @@ from azure.identity import ManagedIdentityCredential
 from azure.search.documents import SearchClient
 from azure.storage.blob import BlobServiceClient, ContainerClient, ContentSettings
 from citation_documents import document_files
-from citation_search import delete_batches, published_blob_url, section_filter, verify_results, verify_section_count
+from citation_search import delete_batches, published_blob_url, verify_results, verify_section_count
 
 
 PUBLISHER_KEY = "sandbox_citation_publisher"
@@ -50,14 +50,25 @@ def retire_documents(container: ContainerClient, search: SearchClient, endpoint:
     for blob in retired:
         if not blob.etag:
             raise RuntimeError(f"Cannot safely retire {blob.name}: missing Blob ETag")
-        url = published_blob_url(endpoint, container.container_name, blob.name)
-        sections = search.search(
-            search_text="", filter=section_filter(blob.name, url), select=["id"], include_total_count=True,
-        )
-        ids = {section["id"] for section in sections}
-        verify_section_count(blob.name, ids, sections.get_count())
-        for batch in delete_batches(ids):
-            verify_results("delete", {doc["id"] for doc in batch}, search.delete_documents(batch))
+
+    sections = search.search(
+        search_text="", filter="storageUrl ne null", select=["id", "sourcefile", "storageUrl"], include_total_count=True,
+    )
+    seen: set[str] = set()
+    stale: set[str] = set()
+    for section in sections:
+        key = section["id"]
+        seen.add(key)
+        filename = section.get("sourcefile")
+        if filename and filename not in current_names and section.get("storageUrl") == published_blob_url(
+            endpoint, container.container_name, filename,
+        ):
+            stale.add(key)
+    verify_section_count("the citation index", seen, sections.get_count())
+    for batch in delete_batches(stale):
+        verify_results("delete", {doc["id"] for doc in batch}, search.delete_documents(batch))
+
+    for blob in retired:
         container.delete_blob(blob.name, etag=blob.etag, match_condition=MatchConditions.IfNotModified)
         print(f"Retired {blob.name}", flush=True)
 

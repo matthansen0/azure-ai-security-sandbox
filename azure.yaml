@@ -141,8 +141,6 @@ hooks:
         # Map our Bicep output names to what prepdocs expects
         export OPENAI_HOST="azure"
         export AZURE_OPENAI_EMB_DEPLOYMENT="$AZURE_OPENAI_EMBEDDING_DEPLOYMENT"
-        export AZURE_SEARCH_INDEX="documents"
-        export AZURE_STORAGE_CONTAINER="documents"
         export AZURE_STORAGE_RESOURCE_GROUP="$RESOURCE_GROUP_NAME"
         export AZURE_OPENAI_EMB_MODEL_NAME="text-embedding-3-small"
         export AZURE_OPENAI_EMB_DIMENSIONS="1536"

@@ -37,7 +37,7 @@ The Container App needs access to multiple backend services. Verify each role as
    | `Cognitive Services OpenAI User` | Azure OpenAI | Call GPT-4o and embedding models |
    | `Search Index Data Contributor` | AI Search | Read/write search index data |
    | `Search Service Contributor` | AI Search | Create and manage indexes |
-   | `Storage Blob Data Contributor` | Storage Account | Read/write document blobs |
+   | `Storage Blob Data Reader` | `sample-citations` Blob container | Read sample PDFs |
 
 **Alternative:** You can also verify role assignments from the target resource side. Go to any backend resource (e.g., the Azure OpenAI resource `cog-*`) → **Access control (IAM)** → **Role assignments** — you should see the Container App's identity listed.
 
@@ -138,12 +138,14 @@ Your user identity also has role assignments — these are needed for the `postp
 1. In the Azure Portal, go to your **resource group** (`rg-<your-env-name>`).
 2. Click **Access control (IAM)** → **Role assignments**.
 3. Search for your own name or email in the role assignments list.
-4. You should see the same roles as the Container App:
+4. Verify the deploying identity's assignments:
    - `Cognitive Services OpenAI User`
    - `Search Index Data Contributor` / `Search Service Contributor`
    - `Storage Blob Data Contributor`
 
-**Why?** These let the `prepdocs` script upload documents and create search indexes during `azd up`. In production, you'd remove user-level assignments after initial setup.
+**Why?** The Search and OpenAI roles let `prepdocs` create the index and
+embed sample documents during `azd up`. The citation upload job uses its
+own managed identity to write the sample blobs.
 
 ---
 

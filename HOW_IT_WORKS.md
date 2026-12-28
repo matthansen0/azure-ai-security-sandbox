@@ -29,7 +29,7 @@ When a user asks "What's in my health plan?", here's the journey:
 ```
 User → Front Door (WAF scans) → Container App → APIM (gateway policies) → Azure OpenAI
                                       ├──→ AI Search (retrieves indexed chunks)
-                                      └──→ Private Blob Storage (opens cited PDFs)
+                                      └──→ Private Blob Storage (opens public sample PDFs)
 ```
 
 Every hop adds security controls. Let's walk through each one.
@@ -308,7 +308,7 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 - **Azure AI Search (Basic tier)** - Vector + full-text search
 - **Azure Storage Account** - Document storage
 - **Private endpoint and DNS** - Blob access from the Container Apps virtual network
-- **Citation upload job** - Publishes and retires sample files using a managed identity scoped to the `documents` container and `documents` Search index
+- **Citation upload job** - Publishes and retires sample files using a managed identity scoped to the `sample-citations` Blob container and Search index
 
 ### Why This Configuration
 
@@ -334,22 +334,22 @@ Soft delete for blobs - recover from accidental deletions.
 
 The postprovision hook stages the sample documents and checks for untracked
 filename collisions inside the VNet before indexing. It then checks Search
-section ownership as it indexes from the deploying machine, and uploads the
-same staged files to the private
-`documents` container. Once uploads succeed, the job uses Blob metadata and
-the tagged source URL on Search sections to retire only content published
-by the hook.
+section ownership as it indexes from the deploying machine. The upload
+doesn't start until every staged file has acknowledged Search sections.
+After upload, the job independently discovers retired files in Blob and
+Search using the publication metadata, including Search sections whose
+Blob upload never completed.
 
 ```mermaid
 sequenceDiagram
     participant Hook as azd postprovision (lease held)
     participant Job as Citation job in the VNet
-    participant Blob as Private Blob documents
-    participant Search as Azure AI Search documents
+    participant Blob as Private sample-citations container
+    participant Search as sample-citations Search index
     Hook->>Job: Check destinations
     Job->>Blob: Read ownership metadata
     Job-->>Hook: Return destination check result
-    Hook->>Search: Check section ownership, then index staged files
+    Hook->>Search: Check ownership and confirm sections for every staged file
     Hook->>Job: Publish with the same image
     Job->>Blob: Recheck and conditionally upload
     Job->>Search: Remove sections of retired files
@@ -358,8 +358,11 @@ sequenceDiagram
 
 App-only deploys do not publish or retire files. The job image contains the sample
 files until its execution reaches a terminal state and the manifest is deleted.
-An interrupted run can leave an image behind; do not use sensitive documents
-without reviewing registry access and retention.
+The anonymous app can serve files from its sample container whether or not
+they were indexed. The private endpoint blocks direct Blob access, not
+anonymous access through the app. Use only public demo files in both sample
+stores and the staged corpus. Existing `documents` data is not migrated or
+served by the upgraded app.
 
 **Defender for Storage (optional add-on):**
 
@@ -378,7 +381,7 @@ This scans uploaded files for malware and can help detect sensitive data. Import
 
 | Parameter | Default | What It Does |
 |-----------|---------|--------------|
-| `searchIndexName` | `documents` | The index name your app queries |
+| `searchIndexName` | `sample-citations` | The sample-only index the RAG app queries |
 | `storageSku` | `Standard_LRS` | Storage redundancy |
 | `allowBlobPublicAccess` | `false` | No anonymous blob access |
 
@@ -512,7 +515,7 @@ APIM authenticates to Azure OpenAI using its own identity. The APIM subscription
 | Container App | Azure OpenAI | Cognitive Services OpenAI User | Call the models |
 | Container App | AI Search | Search Index Data Contributor | Read/write index data |
 | Container App | AI Search | Search Service Contributor | Create indexes |
-| Container App | Storage | Storage Blob Data Contributor | Read/write documents |
+| Container App | `sample-citations` Blob container | Storage Blob Data Reader | Read sample PDFs |
 | Container App | Cosmos DB | Cosmos DB Data Contributor | Read/write chat history |
 | APIM | Azure OpenAI | Cognitive Services OpenAI Contributor | Proxy requests to OpenAI |
 

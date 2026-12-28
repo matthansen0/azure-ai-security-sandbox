@@ -84,6 +84,8 @@ APIM_URL=$(get_azd_value APIM_GATEWAY_URL)
 APIM_NAME=$(get_azd_value APIM_SERVICE_NAME)
 APIM_DEVELOPER_PORTAL_URL=$(get_azd_value APIM_DEVELOPER_PORTAL_URL)
 AGENT_API_URL=$(get_azd_value AGENT_API_URL)
+SEARCH_INDEX=$(get_azd_value AZURE_SEARCH_INDEX)
+SAMPLE_CONTAINER=$(get_azd_value AZURE_STORAGE_CONTAINER)
 
 # APIM key
 APIM_KEY=""
@@ -336,10 +338,22 @@ fi
 # ---------------------------------------------------------------------------
 header "Lab 5b: RAG Pipeline (Search + Backend)"
 
+BACKEND_DOCUMENTS=$(az containerapp show -g "$RG" -n "$BACKEND_CA" \
+  --query 'properties.template.containers[0].env' -o json)
+if [[ -n "$SAMPLE_CONTAINER" && -n "$SEARCH_INDEX" ]] && jq -e \
+  --arg container "$SAMPLE_CONTAINER" --arg index "$SEARCH_INDEX" \
+  '(any(.[]; .name == "AZURE_STORAGE_CONTAINER" and .value == $container)) and
+   (any(.[]; .name == "AZURE_SEARCH_INDEX" and .value == $index))' \
+  <<< "$BACKEND_DOCUMENTS" >/dev/null; then
+  pass "L5b: RAG app uses the dedicated sample container and Search index"
+else
+  fail "L5b: RAG app does not match the deployment's sample container and Search index"
+fi
+
 # 5b-i. Search index populated
-if [[ -n "$SEARCH_KEY" ]]; then
+if [[ -n "$SEARCH_KEY" && -n "$SEARCH_INDEX" ]]; then
   DOCS_COUNT=$(curl -sf -m 20 \
-    "https://$SEARCH_SERVICE.search.windows.net/indexes/documents/docs?\$count=true&search=*&\$top=0&api-version=2023-11-01" \
+    "https://$SEARCH_SERVICE.search.windows.net/indexes/$SEARCH_INDEX/docs?\$count=true&search=*&\$top=0&api-version=2023-11-01" \
     -H "api-key: $SEARCH_KEY" 2>/dev/null \
     | python3 -c "import json,sys; print(json.load(sys.stdin).get('@odata.count',0))" 2>/dev/null || echo 0)
   if [[ "$DOCS_COUNT" -gt 0 ]]; then
@@ -348,7 +362,7 @@ if [[ -n "$SEARCH_KEY" ]]; then
     fail "L5b: Search index empty — rerun azd hooks run postprovision"
   fi
 else
-  skip "L5b: Search admin key unavailable — skipping doc count check"
+  skip "L5b: Search index or admin key unavailable — skipping doc count check"
 fi
 
 # 5b-ii. Backend /chat returns citations
@@ -417,6 +431,14 @@ if [[ -n "$AGENT_FQDN" && -n "$AGENT_API_URL" && -n "$APIM_KEY" ]]; then
     pass "L6: Direct agent requests without a gateway credential are rejected"
   else
     fail "L6: Direct agent /tools HTTP ${DIRECT_AGENT_HTTP:-unknown} (expected 401)"
+  fi
+
+  DIRECT_HEALTH_HTTP=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' \
+    "https://$AGENT_FQDN/health" || true)
+  if [[ "$DIRECT_HEALTH_HTTP" == "200" ]]; then
+    pass "L6: Direct agent /health remains anonymous"
+  else
+    fail "L6: Direct agent /health HTTP ${DIRECT_HEALTH_HTTP:-unknown} (expected 200)"
   fi
 
   # 6a. APIM-backed health endpoint

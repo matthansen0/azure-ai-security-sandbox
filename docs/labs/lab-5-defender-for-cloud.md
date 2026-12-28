@@ -106,8 +106,9 @@ az rest --method get \
 1. Open the app at `azd env get-value FRONTDOOR_URL`.
 2. Ask “What is Northwind Health Plus?” and select a PDF citation.
 3. Confirm the PDF opens through the app without direct access to the Blob
-   endpoint. The RAG app reads the file over the private endpoint; the browser
-   does not need access to the VNet.
+   endpoint. The RAG app reads the sample file over the private endpoint; the
+   browser does not need access to the VNet. Store only public demo content
+   in `sample-citations`, since the app itself is anonymous.
 
 The end-to-end validator also checks that a cited PDF opens through Front
 Door. If it fails, see [citation troubleshooting](../troubleshooting.md#refresh-or-retire-a-citation-document).
@@ -124,7 +125,8 @@ or Shared Key.
 
 The citation job only automatically retires files it previously published.
 Clean up this manually uploaded test file yourself; a corpus refresh will
-not delete it.
+not delete it. Keep this test in `documents`, which is not served by the
+RAG app, rather than in `sample-citations`.
 
 1. Create a text file on your local machine named `test-eicar.txt` with this content (it's a harmless antivirus test pattern, **not** actual malware):
    ```

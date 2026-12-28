@@ -15,7 +15,7 @@ This is a **security-focused reference architecture** demonstrating enterprise-g
 ```
 User → Azure Front Door (WAF) → RAG Container App → APIM → Azure OpenAI
                                        ├──→ Azure AI Search
-                                       └──→ Private Blob Storage (cited PDFs)
+                                       └──→ Private Blob Storage (public sample PDFs)
 
 Agent caller → APIM /it-agent → IT Admin Agent → APIM → Azure OpenAI
 ```
@@ -24,7 +24,7 @@ Agent caller → APIM /it-agent → IT Admin Agent → APIM → Azure OpenAI
 1. **Azure Front Door** - Global edge with WAF protection (default: Detection mode)
 2. **API Management** - AI Gateway with managed identity auth + retry logic (optional rate limiting/token tracking)
 3. **Container Apps** - Isolated compute with managed identity
-4. **Private Endpoint** - Blob Storage is private; other backend services may require additional isolation
+4. **Private Endpoint** - Blob Storage is private; the anonymous RAG app serves only the dedicated public sample corpus
 5. **RBAC** - Managed identities for Azure service access; APIM uses subscription keys and a separate backend credential
 
 ## Code Layout
@@ -147,12 +147,16 @@ azd up  # Full lab deployment with AFD, APIM, and the IT Admin Agent
 The `postprovision` hook stages the sample files and checks for untracked
 Blob filename collisions with a read-only managed-identity job before
 running `scripts/prepdocs-search-only.py`, which rejects untracked Search
-sections by filename and replacement key. The same job image then
-conditionally uploads the files to private Blob Storage. `azd deploy`
+sections by filename and replacement key and requires an acknowledged
+write for every staged file. The same job image then conditionally uploads
+the files to private Blob Storage. The `sample-citations` container and index
+must contain only public demo data; the separate `documents` stores are not
+served by the upgraded app. `azd deploy`
 alone does not change the document corpus. After a successful upload, the
-job retires only omitted files marked as published by the hook, deleting
-their marked Search sections before their blobs. A management-plane container lease serializes cooperating
-publication runs. Status reads are retried; see troubleshooting before recovering a lease
+job retires omitted, publisher-marked Search sections (including orphans)
+before deleting omitted, publisher-marked blobs. A management-plane
+container lease serializes cooperating publication runs. Status reads are
+retried; see troubleshooting before recovering a lease
 whose execution status could not be confirmed. The uploader image is deleted
 after the execution reaches a terminal state. After an
 ingestion or upload failure, rerun:
@@ -182,8 +186,8 @@ The script tests each lab's core claims and prints `PASS / FAIL / SKIP` for each
 | **Lab 2** | APIM with valid key → 200, APIM without key → 401; agent API registered; developer portal published |
 | **Lab 3** | Managed identity exists on backend + agent apps, correct RBAC roles assigned (OpenAI, Search, Cosmos) |
 | **Lab 4** | Log Analytics workspace + App Insights exist in resource group |
-| **Lab 5** | Defender plans, populated search index, RAG citations, and a cited PDF opened through Front Door |
-| **Lab 6** | APIM-backed agent `/health`, auth, tools, and `/chat`; direct requests without the gateway credential rejected |
+| **Lab 5** | Defender plans, dedicated sample stores, RAG citations, and a cited PDF opened through Front Door |
+| **Lab 6** | APIM-backed `/health`, auth, tools, and `/chat`; direct `/health` stays anonymous, while protected endpoints require the gateway credential |
 | **Lab 7** | Defender for AI at Standard tier, AIPromptEvidence extension enabled |
 | **Lab 8** | Explicit Foundry guardrail policy enables blocking for indirect prompt attacks and is bound to the `gpt-4o` deployment |
 

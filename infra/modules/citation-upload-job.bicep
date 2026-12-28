@@ -5,7 +5,7 @@ param containerAppsEnvironmentId string
 param containerRegistryName string
 param containerRegistryLoginServer string
 param storageAccountName string
-param documentsContainerName string
+param sampleContainerName string
 param searchServiceName string
 param searchEndpoint string
 param searchIndexName string
@@ -25,7 +25,7 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
 
 resource documents 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = {
   parent: blobService
-  name: documentsContainerName
+  name: sampleContainerName
 }
 
 resource search 'Microsoft.Search/searchServices@2024-03-01-preview' existing = {
