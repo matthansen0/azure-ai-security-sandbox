@@ -28,22 +28,28 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: agents/it-admin/requirements.txt
+          cache-dependency-path: |
+            agents/it-admin/requirements.txt
+            app/citation-uploader/requirements.txt
 
       - name: Install test dependencies
         run: |
           python -m pip install --disable-pip-version-check \
             -r agents/it-admin/requirements.txt \
+            -r app/citation-uploader/requirements.txt \
             pytest pytest-asyncio httpx
 
-      - name: Run agent tests
-        run: python -m pytest agents/it-admin/tests -q
+      - name: Run agent and citation upload tests
+        run: python -m pytest agents/it-admin/tests scripts/tests/test_citation_upload.py -q
 
       - name: Check shell syntax
-        run: bash -n scripts/*.sh scripts/tests/*.sh
+        run: |
+          for file in scripts/*.sh scripts/tests/*.sh; do
+            bash -n "$file" || exit 1
+          done
 
       - name: Check Python script syntax
-        run: python -m py_compile scripts/prepdocs-search-only.py .github/scripts/lab_rot_watch.py
+        run: python -m py_compile scripts/prepdocs-search-only.py scripts/run-citation-upload.py app/citation-uploader/upload.py .github/scripts/lab_rot_watch.py
 
       - name: Test lab-rot scanner
         run: python .github/scripts/test_lab_rot_watch.py

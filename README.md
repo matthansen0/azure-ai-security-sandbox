@@ -22,6 +22,19 @@ azd auth login
 azd up
 ```
 
+Blob Storage uses a private endpoint. After provisioning, the deployment builds
+and runs a managed-identity Container Apps job to upload the indexed documents
+so citation links can open. This adds a virtual network, private DNS and a
+private endpoint to the deployment.
+
+Existing deployments with an Azure-managed Container Apps network need a new
+environment: Azure does not allow changing that network to VNet integration
+in place. Plan migration and retain the old environment until verified.
+
+The agent API is exposed through APIM using subscription keys. APIM uses a
+separate generated secret to reach the agent; this is not per-user Entra
+authentication. The agent's direct health endpoint remains anonymous.
+
 ## Parameters
 
 Set parameters before deployment with `azd env set <NAME> <VALUE>`.

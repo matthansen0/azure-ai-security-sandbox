@@ -105,11 +105,17 @@ az rest --method get \
 
 If malware scanning is enabled, test it with the standard EICAR test file.
 
+Run this exercise from a workstation that can reach the Blob private endpoint
+and resolve its private DNS. Sign in with a Microsoft Entra identity that has
+Storage Blob Data Contributor access to the `documents` container. If you
+don't have that network access, skip this exercise; don't enable public access
+or Shared Key.
+
 1. Create a text file on your local machine named `test-eicar.txt` with this content (it's a harmless antivirus test pattern, **not** actual malware):
    ```
    X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*
    ```
-2. In the Portal, go to your **Storage account** → **Containers** → **content**.
+2. In the Portal, go to your **Storage account** → **Containers** → **documents** and use Microsoft Entra authentication.
 3. Click **Upload** and upload `test-eicar.txt`.
 4. Go to **Microsoft Defender for Cloud** → **Security alerts**.
 5. After a few minutes, you should see an alert about the malware detection.
@@ -120,17 +126,15 @@ If malware scanning is enabled, test it with the standard EICAR test file.
 
 ```bash
 STORAGE_NAME=$(az storage account list -g "$RG" --query "[0].name" -o tsv)
-STORAGE_KEY=$(az storage account keys list -g "$RG" -n "$STORAGE_NAME" --query "[0].value" -o tsv)
-EICAR='X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
 
-echo "$EICAR" | az storage blob upload \
-  --account-name "$STORAGE_NAME" --account-key "$STORAGE_KEY" \
-  --container-name "content" --name "test-eicar.txt" --data "@-" --overwrite
+az storage blob upload \
+  --account-name "$STORAGE_NAME" --auth-mode login \
+  --container-name documents --name test-eicar.txt --file test-eicar.txt
 
-# Clean up
+# Clean up after checking the alert
 az storage blob delete \
-  --account-name "$STORAGE_NAME" --account-key "$STORAGE_KEY" \
-  --container-name "content" --name "test-eicar.txt"
+  --account-name "$STORAGE_NAME" --auth-mode login \
+  --container-name documents --name test-eicar.txt
 ```
 
 </details>

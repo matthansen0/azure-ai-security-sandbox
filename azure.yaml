@@ -177,6 +177,11 @@ hooks:
         echo "Warning: upstream submodule not found. Run 'git submodule update --init'"
       fi
 
+  postdeploy:
+    shell: sh
+    run: |
+      python3 ./scripts/run-citation-upload.py
+
   # Post-down: Purge soft-deleted resources to allow clean redeployment
   postdown:
     shell: sh

@@ -38,8 +38,11 @@ get_azd_value() {
 # ---------------------------------------------------------------------------
 if [[ $# -ge 1 ]]; then
   echo "Selecting azd env: $1"
-  azd env select "$1" 2>/dev/null
+  azd env select "$1" || exit 1
 fi
+
+VALIDATION_DIR=$(mktemp -d) || exit 1
+trap 'rm -f -- "$VALIDATION_DIR/"{frontdoor-chat,apim,backend-chat,agent-chat}.json "$VALIDATION_DIR/citation.pdf"; rmdir -- "$VALIDATION_DIR"' EXIT
 
 # ---------------------------------------------------------------------------
 # Discover resources
@@ -119,10 +122,10 @@ if [[ -n "$FD_URL" ]]; then
   fi
 
   # 1b. Front Door /chat returns 200
-  HTTP_FD=$(curl -s -o /tmp/val-fd-chat.json -w '%{http_code}' -m 30 \
+  HTTP_FD=$(curl -s -o "$VALIDATION_DIR/frontdoor-chat.json" -w '%{http_code}' -m 30 \
     -X POST "$FD_URL/chat" \
     -H 'Content-Type: application/json' \
-    -d '{"messages":[{"role":"user","content":"hello"}],"stream":false}' 2>/dev/null)
+    -d '{"messages":[{"role":"user","content":"What dental coverage does Northwind Health Plus offer?"}],"stream":false}' 2>/dev/null)
   if [[ "$HTTP_FD" == "200" ]]; then
     pass "L1: Front Door /chat HTTP $HTTP_FD"
   else
@@ -133,11 +136,11 @@ if [[ -n "$FD_URL" ]]; then
   FD_CITATIONS=$(python3 -c "
 import json, sys
 try:
-  d=json.load(open('/tmp/val-fd-chat.json'))
+  d=json.load(open(sys.argv[1]))
   txt=d.get('context',{}).get('data_points',{}).get('text',[])
   print(len(txt))
 except: print(0)
-" 2>/dev/null)
+" "$VALIDATION_DIR/frontdoor-chat.json" 2>/dev/null)
   if [[ "$FD_CITATIONS" -ge 1 ]]; then
     pass "L1: Front Door response includes RAG citations ($FD_CITATIONS)"
   else
@@ -154,13 +157,13 @@ header "Lab 2: API Management Gateway"
 
 if [[ -n "$APIM_URL" && -n "$APIM_KEY" ]]; then
   # 2a. With valid key → 200 + real model response
-  HTTP_APIM=$(curl -s -o /tmp/val-apim-ok.json -w '%{http_code}' -m 30 \
+  HTTP_APIM=$(curl -s -o "$VALIDATION_DIR/apim.json" -w '%{http_code}' -m 30 \
     -X POST "$APIM_URL/openai/deployments/gpt-4o/chat/completions?api-version=2024-06-01" \
     -H "api-key: $APIM_KEY" \
     -H 'Content-Type: application/json' \
     -d '{"messages":[{"role":"user","content":"Reply with the single word OK"}],"max_tokens":5}' 2>/dev/null)
   if [[ "$HTTP_APIM" == "200" ]]; then
-    MODEL=$(python3 -c "import json; d=json.load(open('/tmp/val-apim-ok.json')); print(d.get('model','?'))" 2>/dev/null)
+    MODEL=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('model','?'))" "$VALIDATION_DIR/apim.json" 2>/dev/null)
     pass "L2: APIM with key → HTTP 200 (model: $MODEL)"
   else
     fail "L2: APIM with key → HTTP $HTTP_APIM (expected 200)"
@@ -342,29 +345,58 @@ if [[ -n "$SEARCH_KEY" ]]; then
   if [[ "$DOCS_COUNT" -gt 0 ]]; then
     pass "L5b: Search index populated ($DOCS_COUNT documents)"
   else
-    fail "L5b: Search index empty — run prepdocs (cd upstream && ./scripts/prepdocs.sh)"
+    fail "L5b: Search index empty — rerun azd hooks run postprovision"
   fi
 else
   skip "L5b: Search admin key unavailable — skipping doc count check"
 fi
 
 # 5b-ii. Backend /chat returns citations
-HTTP_BACKEND=$(curl -s -o /tmp/val-backend-chat.json -w '%{http_code}' -m 60 \
+HTTP_BACKEND=$(curl -s -o "$VALIDATION_DIR/backend-chat.json" -w '%{http_code}' -m 60 \
   -X POST "https://$BACKEND_FQDN/chat" \
   -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What dental coverage does Northwind Health Plus offer?"}],"stream":false}' 2>/dev/null)
 CITATIONS=$(python3 -c "
-import json
+import json, sys
 try:
-  d=json.load(open('/tmp/val-backend-chat.json'))
+  d=json.load(open(sys.argv[1]))
   txt=d.get('context',{}).get('data_points',{}).get('text',[])
   print(len(txt))
 except: print(0)
-" 2>/dev/null || echo 0)
+" "$VALIDATION_DIR/backend-chat.json" 2>/dev/null || echo 0)
 if [[ "$HTTP_BACKEND" == "200" && "$CITATIONS" -ge 1 ]]; then
   pass "L5b: Backend /chat returns RAG citations ($CITATIONS citations)"
 else
   fail "L5b: Backend /chat HTTP $HTTP_BACKEND with $CITATIONS citations"
+fi
+
+PDF_CITATION=""
+if [[ "${HTTP_FD:-}" == "200" ]]; then
+  PDF_CITATION=$(python3 - "$VALIDATION_DIR/frontdoor-chat.json" <<'PY'
+import json
+import sys
+from urllib.parse import quote
+
+with open(sys.argv[1], encoding="utf-8") as response:
+    data = json.load(response)
+for citation in data.get("context", {}).get("data_points", {}).get("text", []):
+    source = citation.split(": ", 1)[0].split("#", 1)[0]
+    if source.lower().endswith(".pdf"):
+        print(quote(source, safe=""))
+        break
+PY
+) || PDF_CITATION=""
+fi
+if [[ -n "$PDF_CITATION" ]]; then
+  PDF_FILE="$VALIDATION_DIR/citation.pdf"
+  if PDF_HTTP=$(curl -sS -m 30 -o "$PDF_FILE" -w '%{http_code}' "$FD_URL/content/$PDF_CITATION") \
+    && [[ "$PDF_HTTP" == "200" && "$(head -c 5 "$PDF_FILE")" == "%PDF-" ]]; then
+    pass "L5b: Cited PDF can be opened through Front Door"
+  else
+    fail "L5b: Cited PDF could not be opened through Front Door (HTTP ${PDF_HTTP:-unknown})"
+  fi
+else
+  fail "L5b: Front Door /chat did not return a usable PDF citation"
 fi
 
 # ---------------------------------------------------------------------------
@@ -373,6 +405,14 @@ fi
 header "Lab 6: IT Admin Agent"
 
 if [[ -n "$AGENT_FQDN" && -n "$AGENT_API_URL" && -n "$APIM_KEY" ]]; then
+  DIRECT_AGENT_HTTP=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' \
+    "https://$AGENT_FQDN/tools" || true)
+  if [[ "$DIRECT_AGENT_HTTP" == "401" ]]; then
+    pass "L6: Direct agent requests without a gateway credential are rejected"
+  else
+    fail "L6: Direct agent /tools HTTP ${DIRECT_AGENT_HTTP:-unknown} (expected 401)"
+  fi
+
   # 6a. APIM-backed health endpoint
   AGENT_HEALTH=$(curl -sf -m 20 "$AGENT_API_URL/health" \
     -H "Ocp-Apim-Subscription-Key: $APIM_KEY" 2>/dev/null \
@@ -416,19 +456,19 @@ if [[ -n "$AGENT_FQDN" && -n "$AGENT_API_URL" && -n "$APIM_KEY" ]]; then
   fi
 
   # 6e. Agent /chat calls tools and returns an answer
-  HTTP_AGENT=$(curl -s -o /tmp/val-agent-chat.json -w '%{http_code}' -m 90 \
+  HTTP_AGENT=$(curl -s -o "$VALIDATION_DIR/agent-chat.json" -w '%{http_code}' -m 90 \
     -X POST "$AGENT_API_URL/chat" \
     -H "Ocp-Apim-Subscription-Key: $APIM_KEY" \
     -H 'Content-Type: application/json' \
     -d '{"message":"Users are reporting that web-app-prod is very slow. Can you investigate?","context":{"environment":"production","region":"eastus"}}' 2>/dev/null)
   HAS_RESP=$(python3 -c "
-import json
+import json, sys
 try:
-  d=json.load(open('/tmp/val-agent-chat.json'))
+  d=json.load(open(sys.argv[1]))
   calls=[t.get('tool_name','?') for t in d.get('tool_calls',[])]
   print('true' if d.get('response') else 'false', len(calls))
 except: print('false', 0)
-" 2>/dev/null)
+" "$VALIDATION_DIR/agent-chat.json" 2>/dev/null)
   if [[ "$HTTP_AGENT" == "200" && "$HAS_RESP" == true* ]]; then
     pass "L6: Agent /chat returned response with tool calls ($HAS_RESP)"
   else
@@ -539,7 +579,7 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo ""
   echo "Some checks failed. Review FAIL lines above."
   echo "Common fixes:"
-  echo "  - Empty search index:    cd upstream && ./scripts/prepdocs.sh"
+  echo "  - Empty search index:    azd hooks run postprovision"
   echo "  - APIM not configured:   azd provision"
   echo "  - Agent unavailable:     azd provision && azd deploy"
   echo "  - Defender not enabled:  bash scripts/enable-defender.sh"

@@ -283,7 +283,7 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 
 ### Tradeoffs & Alternatives
 
-**Why not private endpoints?** We're using public endpoints for simplicity. In production, you'd enable private endpoints and route through VNet. This adds complexity (VNet integration for Container Apps, private DNS) but eliminates public attack surface.
+**Why not private endpoints for OpenAI and Search?** These services use public endpoints in this demo. Storage uses a private endpoint; production deployments should evaluate private access for the remaining services too.
 
 **Why Azure OpenAI vs OpenAI directly?** Enterprise features:
 - Data residency (your prompts stay in Azure region)
@@ -307,6 +307,8 @@ The indirect-attack filter requires Microsoft's document embedding and formattin
 
 - **Azure AI Search (Basic tier)** - Vector + full-text search
 - **Azure Storage Account** - Document storage
+- **Private endpoint and DNS** - Blob access from the Container Apps virtual network
+- **Citation upload job** - Uploads the same local sample documents to private Blob Storage with managed identity after deployment
 
 ### Why This Configuration
 
@@ -329,6 +331,12 @@ deleteRetentionPolicy: {
 ```
 
 Soft delete for blobs - recover from accidental deletions.
+
+Search ingestion runs from the deploying machine without Blob uploads. After
+the app is deployed, a Container Apps job uploads the source files to the
+private `documents` container, allowing the app to serve cited PDFs. The job
+image contains those source files in the sandbox's container registry; do not
+use sensitive documents without reviewing registry access and retention.
 
 **Defender for Storage (optional add-on):**
 

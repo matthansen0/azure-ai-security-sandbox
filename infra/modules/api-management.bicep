@@ -592,6 +592,29 @@ resource internalSubscription 'Microsoft.ApiManagement/service/subscriptions@202
   }
 }
 
+// This product has no APIs; its generated key is used only between APIM and the agent.
+resource agentBackendProduct 'Microsoft.ApiManagement/service/products@2023-09-01-preview' = {
+  parent: apimService
+  name: 'agent-backend-credential'
+  properties: {
+    displayName: 'Agent backend credential'
+    subscriptionRequired: true
+    approvalRequired: false
+    state: 'notPublished'
+  }
+}
+
+resource agentBackendSubscription 'Microsoft.ApiManagement/service/subscriptions@2023-09-01-preview' = {
+  parent: apimService
+  name: 'agent-backend-credential'
+  properties: {
+    displayName: 'Agent backend credential'
+    scope: agentBackendProduct.id
+    state: 'active'
+    allowTracing: false
+  }
+}
+
 // Outputs
 output apimServiceId string = apimService.id
 output apimServiceName string = apimService.name
@@ -605,3 +628,5 @@ output openAiApiPath string = openAiApi.properties.path
 // Best practice: Use subscription keys for APIM authentication, APIM uses managed identity to Azure OpenAI
 @secure()
 output internalSubscriptionKey string = internalSubscription.listSecrets().primaryKey
+@secure()
+output agentBackendSecret string = agentBackendSubscription.listSecrets().primaryKey

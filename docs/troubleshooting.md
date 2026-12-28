@@ -8,18 +8,28 @@ Run the offline checks manually:
 
 ```bash
 python3 -m venv .venv-tests
-./.venv-tests/bin/pip install -q pytest pytest-asyncio httpx -r ./agents/it-admin/requirements.txt
+./.venv-tests/bin/pip install -q pytest pytest-asyncio httpx -r ./agents/it-admin/requirements.txt -r ./app/citation-uploader/requirements.txt
 cd agents/it-admin
 ../../.venv-tests/bin/python -m pytest tests/ -v --tb=short
 cd ../..
+./.venv-tests/bin/python -m pytest scripts/tests/test_citation_upload.py -q
 bash scripts/tests/preflight-check.test.sh
-bash -n scripts/*.sh scripts/tests/*.sh
+(for file in scripts/*.sh scripts/tests/*.sh; do bash -n "$file" || exit 1; done)
 az bicep build --file infra/main.bicep --outfile /tmp/azure-ai-security-sandbox-main.json
 ```
 
 The agent test suite is in `agents/it-admin/tests/`: `test_api.py` covers API behavior, `test_tools.py` covers tool behavior, and `conftest.py` supplies shared fixtures.
 
-After deployment, run `bash scripts/validate.sh` for end-to-end lab validation. The postprovision hook stages sample data outside the read-only upstream submodule; when Storage public access is disabled by policy, `scripts/prepdocs-search-only.py` indexes Search without Blob page uploads.
+After deployment, run `bash scripts/validate.sh` for end-to-end lab validation,
+including opening a cited PDF. The postprovision hook indexes Search without
+Blob uploads; the postdeploy hook builds and runs a managed-identity job inside
+the Container Apps VNet to upload documents to private Blob Storage. Rerun
+`azd hooks run postdeploy` after fixing a failed upload.
+
+The postdeploy build accepts `PIP_INDEX_URL` for an approved HTTPS package
+index; credentials, query strings, and fragments are not supported in that
+build argument. The local sample files are included in the job image stored in
+the deployment's container registry.
 
 ## Other azd Commands
 

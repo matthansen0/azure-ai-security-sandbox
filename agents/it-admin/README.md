@@ -36,6 +36,18 @@ The IT Admin Agent demonstrates:
 - Published APIM developer portal
 - Required role assignments
 
+APIM supplies a separate generated backend credential to the agent. Direct
+requests to agent endpoints other than `/health` are rejected without it. The
+credential is stored as an APIM secret named value and a Container Apps secret;
+its APIM subscription belongs to an unpublished product with no APIs. This
+protects the backend but is not per-user authentication or a replacement for
+the Microsoft Entra authentication proposed in issue #27.
+
+For local development, set `AGENT_GATEWAY_SECRET` and pass it in the
+`X-Agent-Gateway-Key` header. Missing configuration fails closed. Optional
+`AGENT_CORS_ORIGINS` is a comma-separated list; deployment sets it to the APIM
+developer portal origin.
+
 ## API Reference
 
 The paths below are relative to the `AGENT_API_URL` azd output and require the

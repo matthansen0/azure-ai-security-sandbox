@@ -22,8 +22,8 @@ User → Azure Front Door (WAF) → Azure API Management (AI Gateway) → Contai
 1. **Azure Front Door** - Global edge with WAF protection (default: Detection mode)
 2. **API Management** - AI Gateway with managed identity auth + retry logic (optional rate limiting/token tracking)
 3. **Container Apps** - Isolated compute with managed identity
-4. **Private Endpoints** - (Optional) Network isolation for backend services
-5. **RBAC** - Least-privilege role assignments, no API keys
+4. **Private Endpoint** - Blob Storage is private; other backend services may require additional isolation
+5. **RBAC** - Managed identities for Azure service access; APIM uses subscription keys and a separate backend credential
 
 ## Code Layout
 
@@ -42,6 +42,8 @@ User → Azure Front Door (WAF) → Azure API Management (AI Gateway) → Contai
   - `app-service.bicep` - Container Apps environment and app
   - `container-apps.bicep` - Container Apps with managed identity
   - `container-registry.bicep` - ACR for container images
+  - `network.bicep` - Container Apps VNet and private Blob DNS
+  - `citation-upload-job.bicep` - Managed-identity job for private Blob uploads
   - `cosmos-db.bicep` - Chat history storage
   - `front-door.bicep` - AFD + WAF policy
   - `monitoring.bicep` - Log Analytics + App Insights
@@ -79,6 +81,7 @@ State tracking is written locally under `.defender/` (ignored by git).
 
 ### Application (`/app`)
 - `backend/Dockerfile` - Container build configuration
+- `citation-uploader/` - Private Blob upload job image and document uploader
 
 ### Upstream Submodule (`/upstream`)
 - Git submodule pointing to `azure-search-openai-demo`
@@ -111,6 +114,7 @@ State tracking is written locally under `.defender/` (ignored by git).
 | `.github/scripts/lab_rot_watch.py` | Weekly high-signal checks for lab/validator parity and confirmed broken links |
 | `scripts/preflight-check.sh` | Regional Search and exact OpenAI model/SKU/quota validation |
 | `scripts/prepdocs-search-only.py` | Policy-aware Search ingestion fallback when Blob public access is disabled |
+| `scripts/run-citation-upload.py` | Builds and runs the private Blob upload job after deployment |
 | `docs/architecture/azure-ai-security-sandbox.architecture.html` | Interactive Archify system map; generated from the adjacent typed JSON source |
 | `docs/responsible-ai.md` | Responsible AI control, evidence, and production-gap mapping |
 | `agents/it-admin/app.py` | IT Admin Agent FastAPI application |
@@ -127,11 +131,12 @@ azd up  # Full lab deployment with AFD, APIM, and the IT Admin Agent
 
 
 ### Populate Search Index
-The `postprovision` hook in `azure.yaml` automatically runs prepdocs after provisioning.
-It stages data outside the read-only submodule and uses `scripts/prepdocs-search-only.py` when Azure Policy disables the Storage public endpoint.
-Manual run:
+The `postprovision` hook indexes data with `scripts/prepdocs-search-only.py`;
+the `postdeploy` hook builds and runs a managed-identity job in the VNet to
+upload the same source files to private Blob Storage. The job image contains
+the source documents. After an upload failure, rerun:
 ```bash
-cd upstream && ./scripts/prepdocs.sh
+azd hooks run postdeploy
 ```
 
 ### Validate All Functionality
@@ -156,8 +161,8 @@ The script tests each lab's core claims and prints `PASS / FAIL / SKIP` for each
 | **Lab 2** | APIM with valid key → 200, APIM without key → 401; agent API registered; developer portal published |
 | **Lab 3** | Managed identity exists on backend + agent apps, correct RBAC roles assigned (OpenAI, Search, Cosmos) |
 | **Lab 4** | Log Analytics workspace + App Insights exist in resource group |
-| **Lab 5** | Defender for APIs + Defender for Storage at Standard tier; search index populated (758 docs); backend RAG returns citations |
-| **Lab 6** | APIM-backed agent `/health`, auth, tools, and `/chat`; outbound model endpoint points to APIM; destructive tool absent; Foundry account + Project deployed |
+| **Lab 5** | Defender plans, populated search index, RAG citations, and a cited PDF opened through Front Door |
+| **Lab 6** | APIM-backed agent `/health`, auth, tools, and `/chat`; direct requests without the gateway credential rejected |
 | **Lab 7** | Defender for AI at Standard tier, AIPromptEvidence extension enabled |
 | **Lab 8** | Explicit Foundry guardrail policy enables blocking for indirect prompt attacks and is bound to the `gpt-4o` deployment |
 
@@ -173,10 +178,11 @@ SKIP is shown for checks that require Defender enablement (`scripts/enable-defen
 The GitHub Actions workflow runs these checks for pull requests and pushes to `main`:
 
 ```bash
-./.venv-tests/bin/python -m pytest agents/it-admin/tests -q
+./.venv-tests/bin/pip install -r agents/it-admin/requirements.txt -r app/citation-uploader/requirements.txt pytest pytest-asyncio httpx
+./.venv-tests/bin/python -m pytest agents/it-admin/tests scripts/tests/test_citation_upload.py -q
 python .github/scripts/test_lab_rot_watch.py
 bash scripts/tests/preflight-check.test.sh
-bash -n scripts/*.sh scripts/tests/*.sh
+(for file in scripts/*.sh scripts/tests/*.sh; do bash -n "$file" || exit 1; done)
 python -m py_compile scripts/prepdocs-search-only.py .github/scripts/lab_rot_watch.py
 az bicep build --file infra/main.bicep --outfile /tmp/azure-ai-security-sandbox-main.json
 ```

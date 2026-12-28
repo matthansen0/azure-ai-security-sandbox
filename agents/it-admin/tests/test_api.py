@@ -13,7 +13,32 @@ import app as app_module
 from app import app, TOOL_FUNCTIONS
 
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-Agent-Gateway-Key": "test-gateway-secret"})
+
+
+@pytest.fixture(autouse=True)
+def gateway_secret(monkeypatch):
+    monkeypatch.setenv("AGENT_GATEWAY_SECRET", "test-gateway-secret")
+
+
+class TestGatewayAuthentication:
+    @pytest.mark.parametrize("path", ["/tools", "/chat", "/docs"])
+    def test_missing_or_invalid_key_is_rejected(self, path):
+        assert TestClient(app).get(path).status_code == 401
+        for key in (b"", b"wrong", b"\xff"):
+            response = client.get(path, headers={"X-Agent-Gateway-Key": key})
+            assert response.status_code == 401
+
+    def test_valid_key_reaches_endpoint(self):
+        assert client.get("/tools").status_code == 200
+
+    def test_health_is_anonymous(self):
+        assert client.get("/health", headers={"X-Agent-Gateway-Key": ""}).status_code == 200
+
+    def test_missing_configuration_fails_closed(self, monkeypatch):
+        monkeypatch.delenv("AGENT_GATEWAY_SECRET")
+        assert client.get("/tools").status_code == 503
+        assert client.get("/health").status_code == 200
 
 
 class TestOpenAIClient:
