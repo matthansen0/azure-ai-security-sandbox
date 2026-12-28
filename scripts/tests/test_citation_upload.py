@@ -357,11 +357,16 @@ def test_lease_conflict_stops_before_ingestion(citation_source, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("upload_succeeds", [True, False])
 async def test_search_prunes_only_stale_sections_after_verified_upload(upload_succeeds):
+    filename = "Plan's policy.pdf"
+    url = search.published_blob_url("https://storage.example", "documents", filename)
+    published = {"sourcefile": filename, "storageUrl": url}
+    adopted = {"sourcefile": filename, "storageUrl": search.adoption_url(url)}
     existing = MagicMock()
-    existing.__aiter__.return_value = [{"id": "page-0"}, {"id": "old-page"}]
+    existing.__aiter__.return_value = [{"id": "page-0", **published}, {"id": "old-page", **adopted}]
     existing.get_count = AsyncMock(return_value=2)
     client = AsyncMock()
     client.search.return_value = existing
+    client.get_document.return_value = adopted
     client.delete_documents.return_value = [SimpleNamespace(key="old-page", succeeded=True)]
 
     async def replace():
@@ -371,46 +376,86 @@ async def test_search_prunes_only_stale_sections_after_verified_upload(upload_su
         return {"page-0"}
 
     if upload_succeeds:
-        await search.refresh_document(client, "Plan's policy.pdf", replace)
+        await search.refresh_document(client, filename, url, replace)
         client.delete_documents.assert_awaited_once_with([{"id": "old-page"}])
     else:
         with pytest.raises(RuntimeError, match="write failed"):
-            await search.refresh_document(client, "Plan's policy.pdf", replace)
+            await search.refresh_document(client, filename, url, replace)
         client.delete_documents.assert_not_called()
     assert client.search.call_args.kwargs["filter"] == "sourcefile eq 'Plan''s policy.pdf'"
 
 
 @pytest.mark.asyncio
-async def test_incomplete_search_enumeration_does_not_change_index():
+@pytest.mark.parametrize("other_url", [None, "https://manual.example/policy.pdf"])
+async def test_same_name_search_collision_blocks_refresh_before_writing(other_url):
+    url = search.published_blob_url("https://storage.example", "documents", "policy.pdf")
     existing = MagicMock()
-    existing.__aiter__.return_value = [{"id": "page-0"}]
+    existing.__aiter__.return_value = [
+        {"id": "other-source-key", "sourcefile": "policy.pdf", "storageUrl": other_url},
+    ]
+    client = AsyncMock(search=AsyncMock(return_value=existing))
+    write = AsyncMock(return_value={"page-0"})
+    with pytest.raises(RuntimeError, match="Untracked Search section other-source-key"):
+        await search.refresh_document(client, "policy.pdf", url, write)
+    write.assert_not_called()
+    client.delete_documents.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_delete_stale_key_now_owned_by_another_source():
+    url = search.published_blob_url("https://storage.example", "documents", "policy.pdf")
+    existing = MagicMock()
+    existing.__aiter__.return_value = [{"id": "stale", "sourcefile": "policy.pdf", "storageUrl": url}]
+    existing.get_count = AsyncMock(return_value=1)
+    client = AsyncMock(search=AsyncMock(return_value=existing))
+    client.get_document.return_value = {"sourcefile": "manual.pdf"}
+
+    with pytest.raises(RuntimeError, match="Untracked Search section stale"):
+        await search.refresh_document(client, "policy.pdf", url, AsyncMock(return_value={"new-page"}))
+    client.delete_documents.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_incomplete_search_enumeration_does_not_change_index():
+    url = search.published_blob_url("https://storage.example", "documents", "policy.pdf")
+    existing = MagicMock()
+    existing.__aiter__.return_value = [{"id": "page-0", "sourcefile": "policy.pdf", "storageUrl": url}]
     existing.get_count = AsyncMock(return_value=2)
     client = AsyncMock(search=AsyncMock(return_value=existing))
     write = AsyncMock(return_value={"page-0"})
     with pytest.raises(RuntimeError, match="Cannot safely enumerate"):
-        await search.refresh_document(client, "policy.pdf", write)
+        await search.refresh_document(client, "policy.pdf", url, write)
     write.assert_not_called()
     client.delete_documents.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_search_refresh_enumerates_and_deletes_more_than_one_batch():
+    url = search.published_blob_url("https://storage.example", "documents", "large.pdf")
+    published = {"sourcefile": "large.pdf", "storageUrl": url}
     existing = MagicMock()
-    existing.__aiter__.return_value = [{"id": f"page-{n}"} for n in range(1501)]
+    existing.__aiter__.return_value = [{"id": f"page-{n}", **published} for n in range(1501)]
     existing.get_count = AsyncMock(return_value=1501)
     client = AsyncMock(search=AsyncMock(return_value=existing))
+    client.get_document.return_value = published
     client.delete_documents.side_effect = lambda docs: [
         SimpleNamespace(key=doc["id"], succeeded=True) for doc in docs
     ]
-    await search.refresh_document(client, "large.pdf", AsyncMock(return_value={"new-page"}))
+    await search.refresh_document(client, "large.pdf", url, AsyncMock(return_value={"new-page"}))
     assert "top" not in client.search.call_args.kwargs
     assert [len(call.args[0]) for call in client.delete_documents.await_args_list] == [1000, 501]
 
 
-@pytest.mark.parametrize(("group_exists", "legacy", "exit_code"), [
-    ("false", "", 0), ("true", "", 0), ("true", "cae-legacy", 1), ("error", "", 2),
+@pytest.mark.parametrize(("group_exists", "actual", "exit_code"), [
+    ("false", None, 0),
+    ("true", None, 0),
+    ("true", {"subnet": None}, 1),
+    ("true", {"subnet": ""}, 1),
+    ("true", {"subnet": "/subscriptions/SANDBOX/resourceGroups/RG-TEST/providers/Microsoft.Network/virtualNetworks/VNET-TARGET/subnets/CONTAINER-APPS"}, 0),
+    ("true", {"subnet": "/subscriptions/sandbox/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/unrelated/subnets/container-apps"}, 1),
+    ("error", None, 2),
 ])
-def test_upgrade_guard_uses_target_group_and_fails_closed(tmp_path, monkeypatch, group_exists, legacy, exit_code):
+def test_upgrade_guard_checks_only_the_target_and_requires_its_subnet(tmp_path, monkeypatch, group_exists, actual, exit_code):
     az = tmp_path / "az"
     az.write_text(
         """#!/usr/bin/env sh
@@ -419,9 +464,13 @@ case "$*" in
     [ "$GROUP_EXISTS" != error ] || exit 2
     printf '%s\\n' "$GROUP_EXISTS"
     ;;
-  "containerapp env list --resource-group rg-test --subscription sandbox "*)
+  "bicep build-params --file "*"private-storage-target.bicepparam --stdout")
     [ "$GROUP_EXISTS" = true ] || exit 3
-    printf '%s\\n' "$LEGACY"
+    printf '%s\\n' "$PARAMETERS"
+    ;;
+  "containerapp env list --resource-group rg-test --subscription sandbox --query [?name == 'cae-target'].{subnet:properties.vnetConfiguration.infrastructureSubnetId} | [0] -o json")
+    [ "$GROUP_EXISTS" = true ] || exit 3
+    printf '%s\\n' "$ACTUAL"
     ;;
   *) exit 3 ;;
 esac
@@ -432,9 +481,13 @@ esac
     monkeypatch.setenv("AZURE_ENV_NAME", "test")
     monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", "sandbox")
     monkeypatch.setenv("GROUP_EXISTS", group_exists)
-    monkeypatch.setenv("LEGACY", legacy)
+    subnet = "/subscriptions/sandbox/resourceGroups/rg-test/providers/Microsoft.Network/virtualNetworks/vnet-target/subnets/container-apps"
+    monkeypatch.setenv("PARAMETERS", json.dumps({"parametersJson": json.dumps({
+        "parameters": {"environment": {"value": "cae-target"}, "subnet": {"value": subnet}},
+    })}))
+    monkeypatch.setenv("ACTUAL", json.dumps(actual))
     result = subprocess.run(["sh", str(RUNNER_PATH.with_name("check-private-storage-upgrade.sh"))],
                             capture_output=True, text=True)
     assert result.returncode == exit_code
-    if legacy:
+    if exit_code == 1:
         assert "Select a new azd environment" in result.stderr

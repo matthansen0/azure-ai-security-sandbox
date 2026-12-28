@@ -6,9 +6,17 @@ if TYPE_CHECKING:
     from azure.search.documents.models import IndexingResult
 
 
+PUBLISHED_FRAGMENT = "#sandbox-citations-v1"
+ADOPTION_FRAGMENT = "#sandbox-citations-adopt-v1"
+
+
 def published_blob_url(endpoint: str, container: str, filename: str) -> str:
     # The fragment distinguishes sandbox publications from other writers of the same URL.
-    return f"{endpoint.rstrip('/')}/{container}/{quote(filename, safe='')}#sandbox-citations-v1"
+    return f"{endpoint.rstrip('/')}/{container}/{quote(filename, safe='')}{PUBLISHED_FRAGMENT}"
+
+
+def adoption_url(published_url: str) -> str:
+    return published_url.removesuffix(PUBLISHED_FRAGMENT) + ADOPTION_FRAGMENT
 
 
 def section_filter(filename: str, published_url: str | None = None) -> str:

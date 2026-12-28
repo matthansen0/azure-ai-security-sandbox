@@ -35,7 +35,14 @@ param principalId string = ''
 param principalType string = 'User'
 
 // Generate unique suffix for globally unique resource names
-var resourceToken = toLower(uniqueString(subscription().id, environmentName, location))
+@export()
+func sandboxResourceToken(subscriptionResourceId string, environmentName string, location string) string => toLower(uniqueString(subscriptionResourceId, environmentName, location))
+
+@export()
+func sandboxVnetName(token string) string => 'vnet-${token}'
+
+var resourceToken = sandboxResourceToken(subscription().id, environmentName, location)
+@export()
 var abbrs = loadJsonContent('abbreviations.json')
 
 // Resource group
@@ -76,7 +83,7 @@ module network 'modules/network.bicep' = {
   params: {
     location: location
     tags: tags
-    virtualNetworkName: 'vnet-${resourceToken}'
+    virtualNetworkName: sandboxVnetName(resourceToken)
   }
 }
 

@@ -113,8 +113,8 @@ State tracking is written locally under `.defender/` (ignored by git).
 | `.github/workflows/pages.yml` | Publishes the interactive Archify diagram to GitHub Pages |
 | `.github/scripts/lab_rot_watch.py` | Weekly high-signal checks for lab/validator parity and confirmed broken links |
 | `scripts/preflight-check.sh` | Regional Search and exact OpenAI model/SKU/quota validation |
-| `scripts/check-private-storage-upgrade.sh` | Stops azd before provisioning if the target uses an Azure-managed Container Apps network |
-| `scripts/prepdocs-search-only.py` | Policy-aware Search ingestion fallback when Blob public access is disabled |
+| `scripts/check-private-storage-upgrade.sh` | Resolves the exact Bicep target locally and stops azd if its existing Container Apps environment uses a different subnet |
+| `scripts/prepdocs-search-only.py` | Search-only ingestion that verifies ownership before replacing or pruning citation sections |
 | `scripts/run-citation-upload.py` | Stages documents, checks private Blob destinations, indexes in Search, then runs the upload job during postprovision |
 | `docs/architecture/azure-ai-security-sandbox.architecture.html` | Interactive Archify system map; generated from the adjacent typed JSON source |
 | `docs/responsible-ai.md` | Responsible AI control, evidence, and production-gap mapping |
@@ -134,12 +134,12 @@ azd up  # Full lab deployment with AFD, APIM, and the IT Admin Agent
 ### Populate Search Index
 The `postprovision` hook stages the sample files and checks for untracked
 Blob filename collisions with a read-only managed-identity job before
-running `scripts/prepdocs-search-only.py`. The same job image then
-conditionally uploads the files to private Blob Storage. `azd deploy` alone
-does not change the document corpus. After a successful upload, the job
-retires only omitted
-files marked as published by the hook, deleting their marked Search sections
-before their blobs. A management-plane container lease serializes cooperating
+running `scripts/prepdocs-search-only.py`, which rejects untracked Search
+sections by filename and replacement key. The same job image then
+conditionally uploads the files to private Blob Storage. `azd deploy`
+alone does not change the document corpus. After a successful upload, the
+job retires only omitted files marked as published by the hook, deleting
+their marked Search sections before their blobs. A management-plane container lease serializes cooperating
 publication runs. Status reads are retried; see troubleshooting before recovering a lease
 whose execution status could not be confirmed. The uploader image is deleted
 after the execution reaches a terminal state. After an
@@ -195,6 +195,8 @@ bash scripts/tests/preflight-check.test.sh
 (for file in scripts/*.sh scripts/tests/*.sh; do bash -n "$file" || exit 1; done)
 python -m py_compile scripts/prepdocs-search-only.py .github/scripts/lab_rot_watch.py
 az bicep build --file infra/main.bicep --outfile /tmp/azure-ai-security-sandbox-main.json
+AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000 AZURE_ENV_NAME=ci AZURE_LOCATION=eastus2 \
+  az bicep build-params --file infra/private-storage-target.bicepparam --stdout
 ```
 
 The weekly lab-rot watcher is intentionally limited to reproducible learner-facing failures. API-version age, mutable dependency policy, image digest pinning, and broad SDK constraints are maintenance decisions and do not create lab-rot issues by themselves.

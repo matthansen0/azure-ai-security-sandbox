@@ -82,3 +82,6 @@ jobs:
           cat "$RUNNER_TEMP/bicep.filtered.log"
           test "$BICEP_EXIT" -eq 0
           test ! -s "$RUNNER_TEMP/bicep.filtered.log"
+          AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000 \
+            AZURE_ENV_NAME=ci AZURE_LOCATION=eastus2 \
+            az bicep build-params --file infra/private-storage-target.bicepparam --stdout >/dev/null

@@ -333,8 +333,9 @@ deleteRetentionPolicy: {
 Soft delete for blobs - recover from accidental deletions.
 
 The postprovision hook stages the sample documents and checks for untracked
-filename collisions inside the VNet before indexing. It then indexes from
-the deploying machine and uploads the same staged files to the private
+filename collisions inside the VNet before indexing. It then checks Search
+section ownership as it indexes from the deploying machine, and uploads the
+same staged files to the private
 `documents` container. Once uploads succeed, the job uses Blob metadata and
 the tagged source URL on Search sections to retire only content published
 by the hook.
@@ -348,7 +349,7 @@ sequenceDiagram
     Hook->>Job: Check destinations
     Job->>Blob: Read ownership metadata
     Job-->>Hook: Return destination check result
-    Hook->>Search: Index staged files after successful check
+    Hook->>Search: Check section ownership, then index staged files
     Hook->>Job: Publish with the same image
     Job->>Blob: Recheck and conditionally upload
     Job->>Search: Remove sections of retired files

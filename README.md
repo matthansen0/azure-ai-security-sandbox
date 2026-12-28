@@ -28,14 +28,18 @@ files so citation links can open. After a successful upload, the job retires
 files that this hook previously published and the current corpus omits.
 It leaves untracked files alone. App-only deploys do not change the corpus.
 If a filename already exists as an untracked blob, the hook stops before
-indexing. On an upgrade, [explicitly adopt verified legacy sample blobs](docs/troubleshooting.md#adopt-existing-sample-blobs)
-or move the conflicting files before retrying. See
-[citation refresh and cleanup](docs/troubleshooting.md#refresh-or-retire-a-citation-document).
+indexing. Search refreshes also reject untracked sections with the same
+filename or replacement key. On an upgrade, explicitly adopt verified
+[legacy sample blobs](docs/troubleshooting.md#adopt-existing-sample-blobs)
+and [legacy Search sections](docs/troubleshooting.md#adopt-existing-search-sections),
+or move the conflicting records before retrying.
 This adds a virtual network, private DNS and a private endpoint to the deployment.
 
 Existing deployments with an Azure-managed Container Apps network need a new
 environment: Azure does not allow changing that network to VNet integration
-in place. The preprovision hook blocks these upgrades before changing Storage.
+in place. Before changing Storage, the preprovision hook verifies that the
+exact Container Apps environment targeted by Bicep, if present, uses the
+expected subnet. Use a current Bicep CLI and `jq` for this check.
 Plan migration and retain the old environment until verified.
 
 The agent API is exposed through APIM using subscription keys. APIM uses a

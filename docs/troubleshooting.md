@@ -41,9 +41,10 @@ the same image to publish them to private Blob Storage. Rerun
 
 On an existing VNet-integrated environment, provision the updated citation
 job and its Search role before running the new hook. Files already missing
-from the checkout cannot be adopted. For those legacy files, remove the
-exact filename's Search sections, then its blob using private network
-access. Untracked files outside the corpus are left alone.
+from the checkout cannot be adopted. If you need to retire those legacy
+samples, verify their ownership, then remove only their exact Search keys
+and blob using private network access. Untracked files outside the corpus
+are left alone.
 
 Search and Blob updates are not atomic. Avoid serving traffic or writing
 documents manually during publication. If upload or retirement fails, keep
@@ -75,6 +76,41 @@ read. Don't edit the corpus container during publication: a change after
 the destination check can still cause a later upload to fail after Search
 has been indexed.
 
+### Adopt existing Search sections
+
+Search refresh checks every existing section with the same filename, and
+looks up the exact replacement keys before uploading each batch. It accepts
+only sections marked for the same file in this storage account. An unrelated
+section can also collide by key even when its filename differs. Preserve it
+under a different key or change the corpus filename; do not adopt it.
+
+For verified legacy samples, use Search Explorer to list the exact section
+IDs, `sourcefile`, and `storageUrl`. Confirm which sections belong to the
+sample and which should stay untouched. With a principal that can write to
+the `documents` index, send a [Search document merge](https://learn.microsoft.com/azure/search/search-howto-reindex#update-content)
+for each verified key, setting `storageUrl` to the exact URL shown in the
+hook error, including `#sandbox-citations-adopt-v1`. For example:
+
+```json
+{
+  "value": [
+    {
+      "@search.action": "merge",
+      "id": "<verified-section-id>",
+      "storageUrl": "https://<account>.blob.core.windows.net/documents/<encoded-filename>#sandbox-citations-adopt-v1"
+    }
+  ]
+}
+```
+
+Use `merge` rather than `upload` to keep the other fields of the legacy
+section intact. Then rerun the hook. Refreshed sections receive the
+publication marker and verified stale sections are removed. Blob adoption
+does not adopt Search sections. Azure AI Search cannot condition document
+writes on the ownership check, so do not run another index writer during
+publication. A collision leaves the conflicting section unchanged, but
+earlier files or batches may already have refreshed.
+
 ### Recover an interrupted publication
 
 The upload job build accepts `PIP_INDEX_URL` for an approved HTTPS package
@@ -91,9 +127,8 @@ Storage management API before checking destinations and holds it until all
 started job executions have confirmed terminal states. This serializes
 cooperating hook runs on different machines; manual writes and older hooks do
 not honor the lease. Status reads are retried up to three consecutive
-attempts within the polling window. A
-stopped process, ambiguous job start, or unconfirmed final status can leave
-the lease held.
+attempts within the polling window. A stopped process, ambiguous job start,
+or unconfirmed final status can leave the lease held.
 Before recovering it, coordinate with other deployers to ensure no hook is
 running and verify every citation upload job execution is terminal. Otherwise,
 breaking the lease can allow an old upload to overwrite a newer publication.
