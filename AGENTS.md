@@ -13,9 +13,11 @@ This is a **security-focused reference architecture** demonstrating enterprise-g
 ## Architecture Overview
 
 ```
-User → Azure Front Door (WAF) → Azure API Management (AI Gateway) → Container Apps → Azure OpenAI
-                                         ↓
-                              Azure AI Search ← Sample Data (Northwind Health PDFs)
+User → Azure Front Door (WAF) → RAG Container App → APIM → Azure OpenAI
+                                       ├──→ Azure AI Search
+                                       └──→ Private Blob Storage (cited PDFs)
+
+Agent caller → APIM /it-agent → IT Admin Agent → APIM → Azure OpenAI
 ```
 
 ### Security Layers
@@ -124,6 +126,16 @@ State tracking is written locally under `.defender/` (ignored by git).
 
 
 ## Common Operations
+
+### Update the Architecture Diagram
+
+Edit `docs/architecture/azure-ai-security-sandbox.architecture.json` and run
+Archify `validate architecture`, `render architecture`, and `check` on the
+updated HTML. The original renderer is
+[Archify at `14d63b4`](https://github.com/tt-a1i/archify/tree/14d63b470e67388fb24f2c53183ab4f3a6283e36).
+Use the rendered page's **Export** menu to refresh `architecture.png` (the
+README image) and `azure-ai-security-sandbox.svg`. The other SVG, Draw.io,
+and Excalidraw files are historical drafts, not the published diagram.
 
 ### Deploy the Solution
 ```bash

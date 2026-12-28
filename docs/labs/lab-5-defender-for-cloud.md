@@ -101,6 +101,17 @@ az rest --method get \
 
 ---
 
+### Check that a RAG citation opens
+
+1. Open the app at `azd env get-value FRONTDOOR_URL`.
+2. Ask “What is Northwind Health Plus?” and select a PDF citation.
+3. Confirm the PDF opens through the app without direct access to the Blob
+   endpoint. The RAG app reads the file over the private endpoint; the browser
+   does not need access to the VNet.
+
+The end-to-end validator also checks that a cited PDF opens through Front
+Door. If it fails, see [citation troubleshooting](../troubleshooting.md#refresh-or-retire-a-citation-document).
+
 ## Exercise 6: Test Malware Scanning (Optional)
 
 If malware scanning is enabled, test it with the standard EICAR test file.

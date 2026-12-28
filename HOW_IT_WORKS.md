@@ -28,8 +28,8 @@ When a user asks "What's in my health plan?", here's the journey:
 
 ```
 User → Front Door (WAF scans) → Container App → APIM (gateway policies) → Azure OpenAI
-                                      ↓
-                               AI Search ← finds relevant docs from Storage
+                                      ├──→ AI Search (retrieves indexed chunks)
+                                      └──→ Private Blob Storage (opens cited PDFs)
 ```
 
 Every hop adds security controls. Let's walk through each one.
@@ -603,7 +603,8 @@ When you run `azd up`, you get:
 
 - **AI Foundry account + Project** - Project-based management plane for AI agents
 - **IT Admin Agent Container App** - FastAPI application with GPT-4o tool-calling agent
-- **RBAC** - Managed identity roles for agent → OpenAI, agent → AI Foundry
+- **APIM `/it-agent` API** - Subscription-key access for callers, with a separate credential for the agent backend
+- **RBAC** - Separate identities for the agent, APIM, and Foundry account and project
 
 ### Why This Configuration
 
@@ -637,13 +638,11 @@ Currently uses **mock data** for safety - no real infrastructure access. In prod
 
 ### How It's Secured
 
-- **Managed identity** - Agent Container App authenticates to OpenAI via RBAC, not API keys
-- **No real infrastructure access** - Mock data prevents accidental changes
+- **Gateway credential** - APIM overwrites the backend credential header and the agent checks it on non-health routes. Direct `/health` stays anonymous. This is not per-user Microsoft Entra authentication.
+- **Managed identity** - The agent authenticates to APIM for model calls; APIM uses its own managed identity to call Azure OpenAI.
+- **Mock tools** - Tool responses are simulated and cannot change real infrastructure.
 - **Isolated compute** - Runs in separate Container App with its own identity
-- **RBAC scoped** - Agent identity only gets the roles it needs:
-  - `Cognitive Services OpenAI User` on the OpenAI resource
-  - `Azure AI Developer` on the AI Foundry project
-  - `AcrPull` on the container registry
+- **Scoped RBAC** - The agent has Search Reader and Storage roles, but no direct OpenAI role. A separate identity pulls its image from ACR.
 
 ### Key Settings You Should Know
 
@@ -696,6 +695,7 @@ For a single agent, direct OpenAI access works fine. AI Foundry pays off when yo
 11. **APIM** logs token usage, returns response
 12. **Container App** saves to **Cosmos DB**, returns to user
 13. **Front Door** returns response to user
+14. **User** selects a citation; the RAG app serves the PDF from Blob Storage over its private endpoint.
 
 **Everything is logged.** You can trace this entire flow in Log Analytics.
 
@@ -703,9 +703,9 @@ For a single agent, direct OpenAI access works fine. AI Foundry pays off when yo
 
 There is a separate flow for the IT Admin Agent:
 
-1. **User** sends POST to agent endpoint: "Why is the web app slow?"
-2. **Agent Container App** receives request
-3. **Agent** calls GPT-4o with tool definitions
+1. **User** sends `POST /it-agent/chat` to APIM with a caller subscription key.
+2. **APIM** validates the key and forwards the request with its separate backend credential.
+3. **Agent** verifies that credential and calls GPT-4o through APIM with tool definitions.
 4. **GPT-4o** decides which tools to call (e.g., `get_system_metrics`, `get_recent_logs`)
 5. **Agent** executes tool calls (mock data), returns results to GPT-4o
 6. **GPT-4o** synthesizes diagnosis from tool results

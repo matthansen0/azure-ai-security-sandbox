@@ -2,9 +2,11 @@
 
 Security-focused reference architecture for an Azure OpenAI RAG application. It deploys Azure Front Door with WAF, API Management, Container Apps, Azure AI Search, Azure AI Foundry, and managed identities with least-privilege RBAC.
 
-![Azure AI Security Sandbox Architecture](docs/architecture/architecture.png)
+![Azure AI Security Sandbox: protected RAG and agent requests, private PDF reads, and the citation upload job](docs/architecture/architecture.png)
 
-Explore the [interactive architecture diagram](https://matthansen0.github.io/azure-ai-security-sandbox/) or read [how the architecture works](HOW_IT_WORKS.md).
+Explore the [interactive architecture diagram](https://matthansen0.github.io/azure-ai-security-sandbox/),
+download the [diagram as SVG](docs/architecture/azure-ai-security-sandbox.svg), or read
+[how the architecture works](HOW_IT_WORKS.md).
 
 ## Deploy
 
