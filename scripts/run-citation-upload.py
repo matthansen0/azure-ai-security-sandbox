@@ -100,15 +100,6 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
             staged.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file, staged, follow_symlinks=False)
         document_files(staged_documents)
-        print("Indexing the staged citation documents...", flush=True)
-        subprocess.run(
-            [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "prepdocs-search-only.py"),
-             f"{staged_documents}/*", "--verbose"],
-            check=True,
-        )
-        for checksum in staged_documents.rglob("*.md5"):
-            checksum.unlink()
-
         subprocess.run(
             ["az", "acr", "build", "--subscription", subscription, "--registry", registry,
              "--image", image, *build_args, "--file", "Dockerfile", "."],
@@ -117,26 +108,50 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
         )
 
         print(f"Built {registry_endpoint}/{image}; preserve it until the job is terminal.", flush=True)
-        template = json.loads(az_output(subscription, [
-            "containerapp", "job", "show", "--resource-group", resource_group,
-            "--name", job, "--query", "properties.template", "-o", "json",
-        ]))
-        containers = [container for container in template["containers"] if container["name"] == "citations"]
-        if len(containers) != 1:
-            raise RuntimeError("Citation upload job must contain exactly one citations container")
-        containers[0]["image"] = f"{registry_endpoint}/{image}"
-        template_path = context / "execution.json"
-        template_path.write_text(json.dumps(template), encoding="utf-8")
-        lease.safe_to_release = False
-        execution = az_output(
-            subscription,
-            [
-                "containerapp", "job", "start", "--resource-group", resource_group,
-                "--name", job, "--yaml", str(template_path), "--query", "name", "-o", "tsv",
-            ]
-        )
+        try:
+            template = json.loads(az_output(subscription, [
+                "containerapp", "job", "show", "--resource-group", resource_group,
+                "--name", job, "--query", "properties.template", "-o", "json",
+            ]))
+            containers = [container for container in template["containers"] if container["name"] == "citations"]
+            if len(containers) != 1:
+                raise RuntimeError("Citation upload job must contain exactly one citations container")
+            container = containers[0]
+            container["image"] = f"{registry_endpoint}/{image}"
+            container["command"] = ["python", "/app/upload.py"]
+            template_path = context / "execution.json"
+
+            container["args"] = ["/documents", "--check"]
+            template_path.write_text(json.dumps(template), encoding="utf-8")
+            run_job(subscription, resource_group, job, template_path, lease, "destination check")
+
+            print("Indexing the staged citation documents...", flush=True)
+            subprocess.run(
+                [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "prepdocs-search-only.py"),
+                 f"{staged_documents}/*", "--verbose"],
+                check=True,
+            )
+
+            container["args"] = ["/documents"]
+            template_path.write_text(json.dumps(template), encoding="utf-8")
+            run_job(subscription, resource_group, job, template_path, lease, "upload")
+        finally:
+            if lease.safe_to_release:
+                az_output(subscription, [
+                    "acr", "repository", "delete", "--name", registry, "--image", image, "--yes", "-o", "none",
+                ])
+
+
+def run_job(subscription: str, resource_group: str, job: str, template_path: Path,
+            lease: PublicationLease, phase: str) -> None:
+    lease.safe_to_release = False
+    execution = az_output(subscription, [
+        "containerapp", "job", "start", "--resource-group", resource_group,
+        "--name", job, "--yaml", str(template_path), "--query", "name", "-o", "tsv",
+    ])
     if not execution:
-        raise RuntimeError("Citation upload job did not return an execution name")
+        raise RuntimeError(f"Citation {phase} job did not return an execution name")
+    print(f"Citation {phase} started: {execution}", flush=True)
 
     deadline = time.monotonic() + 2100
     read_failures = 0
@@ -149,24 +164,21 @@ def publish(subscription: str, resource_group: str, registry: str, registry_endp
         except (AzureCliError, subprocess.TimeoutExpired) as exc:
             read_failures += 1
             if read_failures == 3:
-                raise RuntimeError(f"Could not read citation upload status after 3 attempts: {execution}") from exc
-            print(f"Citation upload status read failed ({read_failures}/3) for {execution}: {exc}",
+                raise RuntimeError(f"Could not read citation {phase} status after 3 attempts: {execution}") from exc
+            print(f"Citation {phase} status read failed ({read_failures}/3) for {execution}: {exc}",
                   file=sys.stderr, flush=True)
         else:
             read_failures = 0
             if status in {"Succeeded", "Failed", "Stopped"}:
                 lease.safe_to_release = True
-                print(f"Citation upload {status.lower()}: {execution}", flush=True)
-                az_output(subscription, [
-                    "acr", "repository", "delete", "--name", registry, "--image", image, "--yes", "-o", "none",
-                ])
                 if status != "Succeeded":
-                    raise RuntimeError(f"Citation upload {status.lower()}: {execution}")
+                    raise RuntimeError(f"Citation {phase} {status.lower()}: {execution}; check the job execution logs")
+                print(f"Citation {phase} succeeded: {execution}", flush=True)
                 return
             if status not in {"Unknown", "Running", "Processing", "Degraded"}:
-                raise RuntimeError(f"Citation upload returned unexpected status {status!r}: {execution}")
+                raise RuntimeError(f"Citation {phase} returned unexpected status {status!r}: {execution}")
         time.sleep(min(10, max(0, deadline - time.monotonic())))
-    raise TimeoutError(f"Citation upload did not finish in time: {execution}")
+    raise TimeoutError(f"Citation {phase} did not finish in time: {execution}")
 
 
 if __name__ == "__main__":

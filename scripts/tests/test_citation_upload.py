@@ -62,6 +62,9 @@ def uploader_clients(monkeypatch):
     monkeypatch.setattr(upload, "SearchClient", search)
     container = service.return_value.__enter__.return_value.get_container_client.return_value
     container.container_name = "documents"
+    missing = upload.ResourceNotFoundError("missing blob")
+    missing.error_code = "BlobNotFound"
+    container.get_blob_client.return_value.get_blob_properties.side_effect = missing
     return credential, container, search.return_value.__enter__.return_value
 
 
@@ -77,8 +80,43 @@ def test_upload_uses_managed_identity_and_document_container(tmp_path, uploader_
     kwargs = container.upload_blob.call_args.kwargs
     assert kwargs["name"] == "policy.pdf"
     assert content == [b"%PDF"]
-    assert kwargs["overwrite"] is True
+    assert kwargs["overwrite"] is False
     assert kwargs["content_settings"].content_type == "application/pdf"
+    assert kwargs["metadata"] == {"sandbox_citation_publisher": "v1"}
+
+
+@pytest.mark.parametrize("check_only", [True, False])
+def test_untracked_blob_collision_aborts_before_writing(tmp_path, uploader_clients, check_only):
+    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+    _, container, search_client = uploader_clients
+    properties = container.get_blob_client.return_value.get_blob_properties
+    properties.side_effect = None
+    properties.return_value = SimpleNamespace(metadata={}, etag="manual")
+
+    with pytest.raises(RuntimeError, match="Untracked Blob name collision: policy.pdf"):
+        upload.main(tmp_path, check_only=check_only)
+
+    container.upload_blob.assert_not_called()
+    container.delete_blob.assert_not_called()
+    search_client.search.assert_not_called()
+
+
+def test_explicit_adoption_checks_without_writing_then_replaces_conditionally(tmp_path, uploader_clients):
+    (tmp_path / "policy.pdf").write_bytes(b"%PDF")
+    _, container, search_client = uploader_clients
+    properties = container.get_blob_client.return_value.get_blob_properties
+    properties.side_effect = None
+    properties.return_value = SimpleNamespace(metadata={"sandbox_citation_adopt": "v1"}, etag="legacy")
+
+    upload.main(tmp_path, check_only=True)
+    container.upload_blob.assert_not_called()
+    search_client.search.assert_not_called()
+
+    upload.main(tmp_path)
+    kwargs = container.upload_blob.call_args.kwargs
+    assert kwargs["overwrite"] is True
+    assert kwargs["etag"] == "legacy"
+    assert kwargs["match_condition"] == upload.MatchConditions.IfNotModified
     assert kwargs["metadata"] == {"sandbox_citation_publisher": "v1"}
 
 
@@ -153,19 +191,6 @@ def citation_source(tmp_path, monkeypatch):
     return source
 
 
-def test_failed_ingestion_stops_before_remote_build(citation_source, monkeypatch):
-    monkeypatch.setattr(runner.PublicationLease, "request", lambda self, body: json.dumps(
-        {"leaseId": self.lease_id} if body["action"] == "Acquire" else {}
-    ))
-    def fail(command, **kwargs):
-        assert command[0].endswith("/.venv/bin/python")
-        raise subprocess.CalledProcessError(1, command)
-
-    monkeypatch.setattr(runner.subprocess, "run", fail)
-    with pytest.raises(subprocess.CalledProcessError):
-        runner.main()
-
-
 @pytest.mark.parametrize("invalid_input", ["empty", "duplicate"])
 def test_invalid_corpus_does_not_start_ingestion(citation_source, monkeypatch, invalid_input):
     if invalid_input == "empty":
@@ -180,26 +205,33 @@ def test_invalid_corpus_does_not_start_ingestion(citation_source, monkeypatch, i
     run.assert_not_called()
 
 
-@pytest.mark.parametrize(("status_reads", "error", "terminal"), [
-    (["Unknown", "Failed"], "failed: execution-1", True),
-    (["error", "error", "Unknown", "timeout", "Succeeded"], None, True),
-    (["error", "error", "error"], "after 3 attempts: execution-1", False),
+@pytest.mark.parametrize(("status_reads", "error", "terminal", "expected_steps"), [
+    (["Failed"], "destination check failed: execution-1", True, ["preflight"]),
+    (["Succeeded"], "non-zero exit status", True, ["preflight", "index"]),
+    (["Succeeded", "Unknown", "Failed"], "upload failed: execution-2", True, ["preflight", "index", "upload"]),
+    (["Succeeded", "error", "error", "Unknown", "timeout", "Succeeded"], None, True, ["preflight", "index", "upload"]),
+    (["Succeeded", "error", "error", "error"], "after 3 attempts: execution-2", False, ["preflight", "index", "upload"]),
 ])
-def test_job_polling_only_cleans_up_after_terminal_status(citation_source, monkeypatch, status_reads, error, terminal):
+def test_publication_checks_destinations_before_indexing(citation_source, monkeypatch, status_reads, error,
+                                                        terminal, expected_steps):
     (citation_source / "policy.pdf.md5").write_text("source checksum")
     (citation_source / ".local-notes").write_text("not for publication")
     statuses = iter(status_reads)
-    staged = None
     built_image = None
     deleted_images = []
     lease_actions = []
+    steps = []
+    executions = 0
+    fail_ingestion = expected_steps == ["preflight", "index"]
 
     def run(command, **kwargs):
-        nonlocal staged, built_image
+        nonlocal built_image, executions
         if command[0].endswith("/.venv/bin/python"):
+            steps.append("index")
             staged = Path(command[-2]).parent
             assert [path.name for path in staged.iterdir()] == ["policy.pdf"]
-            (staged / "policy.pdf.md5").write_text("prepdocs checksum")
+            if fail_ingestion:
+                raise subprocess.CalledProcessError(1, command)
             return subprocess.CompletedProcess(command, 0, "", "")
         assert command[0] == "az"
         assert command[command.index("--subscription") + 1] == "deployment-subscription"
@@ -211,14 +243,22 @@ def test_job_polling_only_cleans_up_after_terminal_status(citation_source, monke
             return subprocess.CompletedProcess(command, 0, "{}", "")
         if "build" in command:
             built_image = command[command.index("--image") + 1]
-            assert staged == kwargs["cwd"] / "documents"
+            staged = kwargs["cwd"] / "documents"
             assert [path.name for path in staged.iterdir()] == ["policy.pdf"]
             assert (staged / "policy.pdf").read_bytes() == b"%PDF"
         if "start" in command:
             template = json.loads(Path(command[command.index("--yaml") + 1]).read_text())
             assert template["containers"][0]["env"] == [{"name": "AZURE_CLIENT_ID", "value": "identity"}]
             assert template["containers"][0]["image"].startswith("registry.example/citation-uploader:")
-            return subprocess.CompletedProcess(command, 0, "execution-1\n", "")
+            assert template["containers"][0]["command"] == ["python", "/app/upload.py"]
+            executions += 1
+            if executions == 1:
+                assert template["containers"][0]["args"] == ["/documents", "--check"]
+                steps.append("preflight")
+            else:
+                assert template["containers"][0]["args"] == ["/documents"]
+                steps.append("upload")
+            return subprocess.CompletedProcess(command, 0, f"execution-{executions}\n", "")
         if "show" in command and "execution" not in command:
             template = {"containers": [{"name": "citations", "image": "placeholder", "env": [
                 {"name": "AZURE_CLIENT_ID", "value": "identity"}
@@ -239,12 +279,16 @@ def test_job_polling_only_cleans_up_after_terminal_status(citation_source, monke
 
     monkeypatch.setattr(runner.subprocess, "run", run)
     monkeypatch.setattr(runner.time, "sleep", lambda _: None)
-    if error:
+    if fail_ingestion:
+        with pytest.raises(subprocess.CalledProcessError, match=error):
+            runner.main()
+    elif error:
         with pytest.raises(RuntimeError, match=error):
             runner.main()
     else:
         runner.main()
     assert built_image is not None
+    assert steps == expected_steps
     assert deleted_images == ([built_image] if terminal else [])
     assert lease_actions == (["Acquire", "Release"] if terminal else ["Acquire"])
 

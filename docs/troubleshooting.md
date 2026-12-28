@@ -22,10 +22,10 @@ The agent test suite is in `agents/it-admin/tests/`: `test_api.py` covers API be
 
 After deployment, run `bash scripts/validate.sh` for end-to-end lab validation,
 including opening a PDF cited in the answer. The postprovision hook stages
-the sample files, indexes them in Search, then builds and runs a managed-identity
-job inside the Container Apps VNet to upload the same files to private Blob
-Storage. Rerun `azd hooks run postprovision` after fixing a failed ingestion or
-upload.
+the sample files and runs a read-only destination check from the Container Apps
+VNet. Only after that check succeeds does it index the files in Search and run
+the same image to publish them to private Blob Storage. Rerun
+`azd hooks run postprovision` after fixing a failed check, ingestion, or upload.
 
 ### Refresh or retire a citation document
 
@@ -40,16 +40,40 @@ upload.
    longer opens. Run the validator to check that current citations open.
 
 On an existing VNet-integrated environment, provision the updated citation
-job and its Search role before running the new hook. The first run marks the
-current corpus; it cannot infer ownership of files already missing from the
-checkout. For those legacy files, remove the exact filename's Search
-sections, then its blob using private network access. Untracked files
-that are not in the published corpus are left alone.
+job and its Search role before running the new hook. Files already missing
+from the checkout cannot be adopted. For those legacy files, remove the
+exact filename's Search sections, then its blob using private network
+access. Untracked files outside the corpus are left alone.
 
 Search and Blob updates are not atomic. Avoid serving traffic or writing
 documents manually during publication. If upload or retirement fails, keep
 the same desired corpus and rerun the hook. Blob soft-delete retains deleted
 data per the account retention policy; this is not permanent erasure.
+
+### Adopt existing sample blobs
+
+If the destination check fails, use the execution name printed by the hook
+to find the conflicting filenames in the job's console logs. The failed
+check does not change Search or Blob. For each untracked collision:
+
+1. From a workstation with private Blob access, sign in with a Microsoft
+   Entra identity that can edit metadata on the `documents` container.
+2. Confirm the exact blob is a legacy sandbox sample that you want the hook
+   to manage. Otherwise preserve it under a different name, or choose a
+   different corpus filename. Do not adopt an unrelated file.
+3. In the Azure portal, open that blob's **Metadata** and add
+   `sandbox_citation_adopt` with the value `v1`, preserving any other
+   metadata. Repeat only for the verified legacy files, then rerun the hook.
+   If working outside the private network, use a workstation that can reach
+   the endpoint rather than enabling public access.
+
+A successful upload consumes this opt-in by replacing the uploaded blob's
+metadata with the publication marker. An opted-in blob that isn't in the
+corpus is not adopted or retired. During upload, new names are create-only
+and existing names are replaced only if their ETag still matches the job's
+read. Don't edit the corpus container during publication: a change after
+the destination check can still cause a later upload to fail after Search
+has been indexed.
 
 ### Recover an interrupted publication
 
@@ -57,16 +81,17 @@ The upload job build accepts `PIP_INDEX_URL` for an approved HTTPS package
 index; credentials, query strings, and fragments are not supported in that
 build argument. The job image contains the sample files. The deployment
 principal needs ACR image deletion permission: the hook deletes the exact
-execution image manifest once Azure reports a terminal status. If a run is
+image manifest once no execution can still be using it. If a run is
 interrupted or the execution status cannot be confirmed, confirm no running
 execution references the logged image before deleting that manifest from
 the registry. Do not retag these transient images or delete the repository.
 
 The hook acquires an infinite lease on the `documents` container through the
-Storage management API before indexing and releases it after the upload job
-reaches a terminal state. This serializes cooperating hook runs on different
-machines; manual writes and older hooks do not honor the lease. Status reads
-are retried up to three consecutive attempts within the polling window. A
+Storage management API before checking destinations and holds it until all
+started job executions have confirmed terminal states. This serializes
+cooperating hook runs on different machines; manual writes and older hooks do
+not honor the lease. Status reads are retried up to three consecutive
+attempts within the polling window. A
 stopped process, ambiguous job start, or unconfirmed final status can leave
 the lease held.
 Before recovering it, coordinate with other deployers to ensure no hook is

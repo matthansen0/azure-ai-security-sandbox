@@ -115,7 +115,7 @@ State tracking is written locally under `.defender/` (ignored by git).
 | `scripts/preflight-check.sh` | Regional Search and exact OpenAI model/SKU/quota validation |
 | `scripts/check-private-storage-upgrade.sh` | Stops azd before provisioning if the target uses an Azure-managed Container Apps network |
 | `scripts/prepdocs-search-only.py` | Policy-aware Search ingestion fallback when Blob public access is disabled |
-| `scripts/run-citation-upload.py` | Stages and indexes documents, then builds and runs the private Blob upload job during postprovision |
+| `scripts/run-citation-upload.py` | Stages documents, checks private Blob destinations, indexes in Search, then runs the upload job during postprovision |
 | `docs/architecture/azure-ai-security-sandbox.architecture.html` | Interactive Archify system map; generated from the adjacent typed JSON source |
 | `docs/responsible-ai.md` | Responsible AI control, evidence, and production-gap mapping |
 | `agents/it-admin/app.py` | IT Admin Agent FastAPI application |
@@ -132,10 +132,12 @@ azd up  # Full lab deployment with AFD, APIM, and the IT Admin Agent
 
 
 ### Populate Search Index
-The `postprovision` hook stages the sample files, reindexes them with
-`scripts/prepdocs-search-only.py`, then uploads the same files to private Blob
-Storage using a managed-identity job. `azd deploy` alone does not change
-the document corpus. After a successful upload, the job retires only omitted
+The `postprovision` hook stages the sample files and checks for untracked
+Blob filename collisions with a read-only managed-identity job before
+running `scripts/prepdocs-search-only.py`. The same job image then
+conditionally uploads the files to private Blob Storage. `azd deploy` alone
+does not change the document corpus. After a successful upload, the job
+retires only omitted
 files marked as published by the hook, deleting their marked Search sections
 before their blobs. A management-plane container lease serializes cooperating
 publication runs. Status reads are retried; see troubleshooting before recovering a lease

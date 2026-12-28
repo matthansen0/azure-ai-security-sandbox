@@ -332,19 +332,27 @@ deleteRetentionPolicy: {
 
 Soft delete for blobs - recover from accidental deletions.
 
-The postprovision hook stages the sample documents, indexes them from the
-deploying machine, then uploads the same staged files to the private
-`documents` container via a Container Apps job. Once uploads succeed, the job
-uses Blob metadata and the tagged source URL on Search sections to retire
-only content published by the hook.
+The postprovision hook stages the sample documents and checks for untracked
+filename collisions inside the VNet before indexing. It then indexes from
+the deploying machine and uploads the same staged files to the private
+`documents` container. Once uploads succeed, the job uses Blob metadata and
+the tagged source URL on Search sections to retire only content published
+by the hook.
 
 ```mermaid
-flowchart LR
-    Hook["azd postprovision (publication lease)"] -->|Index staged files| Search["Azure AI Search: documents"]
-    Hook -->|Run with matching files| Job["Citation job in the VNet"]
-    Job -->|1. Upload current files| Blob["Private Blob: documents"]
-    Job -->|2. Remove previously published sections| Search
-    Job -->|3. Delete their blobs if unchanged| Blob
+sequenceDiagram
+    participant Hook as azd postprovision (lease held)
+    participant Job as Citation job in the VNet
+    participant Blob as Private Blob documents
+    participant Search as Azure AI Search documents
+    Hook->>Job: Check destinations
+    Job->>Blob: Read ownership metadata
+    Job-->>Hook: Return destination check result
+    Hook->>Search: Index staged files after successful check
+    Hook->>Job: Publish with the same image
+    Job->>Blob: Recheck and conditionally upload
+    Job->>Search: Remove sections of retired files
+    Job->>Blob: Delete unchanged, previously published blobs
 ```
 
 App-only deploys do not publish or retire files. The job image contains the sample

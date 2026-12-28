@@ -1,9 +1,10 @@
+import argparse
 import mimetypes
 import os
-import sys
 from pathlib import Path
 
 from azure.core import MatchConditions
+from azure.core.exceptions import ResourceNotFoundError
 from azure.identity import ManagedIdentityCredential
 from azure.search.documents import SearchClient
 from azure.storage.blob import BlobServiceClient, ContainerClient, ContentSettings
@@ -12,7 +13,33 @@ from citation_search import delete_batches, published_blob_url, section_filter, 
 
 
 PUBLISHER_KEY = "sandbox_citation_publisher"
+ADOPTION_KEY = "sandbox_citation_adopt"
 PUBLISHER_VERSION = "v1"
+
+
+def check_destinations(container: ContainerClient, files: list[Path]) -> dict[str, str]:
+    existing = {}
+    collisions = []
+    for path in files:
+        try:
+            blob = container.get_blob_client(path.name).get_blob_properties()
+        except ResourceNotFoundError as error:
+            if getattr(error, "error_code", None) != "BlobNotFound":
+                raise
+            continue
+        metadata = blob.metadata or {}
+        if PUBLISHER_VERSION not in (metadata.get(PUBLISHER_KEY), metadata.get(ADOPTION_KEY)):
+            collisions.append(path.name)
+        elif not blob.etag:
+            raise RuntimeError(f"Cannot safely overwrite {path.name}: missing Blob ETag")
+        else:
+            existing[path.name] = blob.etag
+    if collisions:
+        raise RuntimeError(
+            f"Untracked Blob name collision: {', '.join(collisions)}. "
+            f"Preserve or move these files, or explicitly adopt verified legacy blobs with {ADOPTION_KEY}=v1."
+        )
+    return existing
 
 
 def retire_documents(container: ContainerClient, search: SearchClient, endpoint: str, current_names: set[str]) -> None:
@@ -35,22 +62,29 @@ def retire_documents(container: ContainerClient, search: SearchClient, endpoint:
         print(f"Retired {blob.name}", flush=True)
 
 
-def main(root: Path) -> None:
+def main(root: Path, *, check_only: bool = False) -> None:
     files = document_files(root)
     endpoint = os.environ["AZURE_STORAGE_BLOB_ENDPOINT"]
     container_name = os.environ["AZURE_STORAGE_CONTAINER"]
     with ManagedIdentityCredential(client_id=os.environ["AZURE_CLIENT_ID"]) as credential:
         with BlobServiceClient(endpoint, credential=credential) as service:
             container = service.get_container_client(container_name)
+            existing = check_destinations(container, files)
+            if check_only:
+                print("Citation destination check passed", flush=True)
+                return
             for path in files:
+                etag = existing.get(path.name)
+                conditions = {"etag": etag, "match_condition": MatchConditions.IfNotModified} if etag else {}
                 content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
                 with path.open("rb") as document:
                     container.upload_blob(
                         name=path.name,
                         data=document,
-                        overwrite=True,
+                        overwrite=etag is not None,
                         content_settings=ContentSettings(content_type=content_type),
                         metadata={PUBLISHER_KEY: PUBLISHER_VERSION},
+                        **conditions,
                     )
                 print(f"Uploaded {path.name}", flush=True)
             with SearchClient(
@@ -61,4 +95,8 @@ def main(root: Path) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    main(args.root, check_only=args.check)
